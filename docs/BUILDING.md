@@ -1,6 +1,6 @@
 # Rebuilding and packaging
 
-Requirements: Python 3.9+, Go 1.26.0 (matching `go.mod`), .NET SDK 10.0.100 (matching `global.json`), Git. Windows x64 is the supported host target; cross-builds also produce macOS x64/arm64 agents. Driver/service/network acceptance must run on Windows hardware.
+Requirements: Python 3.9+, Go 1.27.3 (matching `go.mod`), .NET SDK 10.0.100 (matching `global.json`), Git. Windows x64 is the supported host target; cross-builds also produce macOS x64/arm64 agents. Driver/service/network acceptance must run on Windows hardware.
 
 `USBLINK_GO` and `USBLINK_DOTNET` optionally select tool executable paths. No paths to one developer's home, legacy installation package, signing key or historical embedded ZIP are required. Normal compiler/module caches may be relocated through their standard environment variables. NuGet restore uses `--locked-mode`; Go uses `go.sum` and immutable versioned modules.
 

@@ -73,7 +73,7 @@ func loadNativeSMB() (nativeSMBConfiguration, error) {
 	} else if e != nil {
 		return c, e
 	}
-	if (c.Version != 1 && c.Version != 2 && c.Version != 3) || c.Version != nativeSMBStateVersion(c) || len(c.Shares) > 32 || len(c.Access) > 32 || len(c.Names) > 32 {
+	if c.Version != nativeSMBStateVersion(c) || len(c.Shares) > 32 || len(c.Access) > 32 || len(c.Names) > 32 {
 		return c, fmt.Errorf("NATIVE_SMB_CONFIGURATION_INVALID")
 	}
 	seen, ids := map[string]bool{}, map[string]bool{}
@@ -316,23 +316,22 @@ func ensureNativeSMB() error {
 			return e
 		}
 	}
-	st, e := s.Query()
-	if e != nil {
-		return e
-	}
-	if st.State == svc.Stopped {
-		if e = s.Start(); e != nil {
-			return e
-		}
-	}
 	end := time.Now().Add(15 * time.Second)
+	requestedStart := false
 	for time.Now().Before(end) {
-		st, e = s.Query()
+		st, e := s.Query()
 		if e != nil {
 			return e
 		}
 		if st.State == svc.Running {
 			return nil
+		}
+		if st.State == svc.Stopped && !requestedStart {
+			// Windows can start LanmanServer after our status query.
+			if e := s.Start(); e != nil && !errors.Is(e, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+				return e
+			}
+			requestedStart = true
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -344,7 +343,35 @@ func ensureNativeSMB() error {
 func SetNativeSMB(enabled bool) error {
 	nativeSMBOperationMu.Lock()
 	defer nativeSMBOperationMu.Unlock()
+	if enabled {
+		// An explicit new enable finishes any earlier close before publishing.
+		if err := resumeNativeSMBDisableLocked(); err != nil {
+			return err
+		}
+	} else {
+		nativeSMBMu.Lock()
+		c, err := loadNativeSMB()
+		if err == nil {
+			err = stageNativeSMBDisable(c, saveNativeSMB)
+		}
+		nativeSMBMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
 	return setNativeSMB(enabled)
+}
+
+// The caller holds nativeSMBOperationMu, so a completed explicit enable cannot
+// be reversed by a stale observation from the volume watcher.
+func resumeNativeSMBDisableLocked() error {
+	nativeSMBMu.Lock()
+	c, err := loadNativeSMB()
+	nativeSMBMu.Unlock()
+	if err != nil || !c.DisablePending {
+		return err
+	}
+	return setNativeSMB(false)
 }
 
 func setNativeSMB(enabled bool) error {
@@ -388,12 +415,19 @@ func setNativeSMB(enabled bool) error {
 				}
 			}
 		}
-		return errors.Join(e, netconfig.Run(RemoveNativeSMBFirewallRules(), log.New(io.Discard, "", 0)))
+		firewallErr := netconfig.Run(RemoveNativeSMBFirewallRules(), log.New(io.Discard, "", 0))
+		if c.DisablePending && len(c.Shares) == 0 && firewallErr == nil {
+			// ACL cleanup can remain independently retryable without keeping
+			// unrelated folders blocked after all shares were removed.
+			c.DisablePending = false
+			e = errors.Join(e, saveNativeSMB(c))
+		}
+		return errors.Join(e, firewallErr)
+	}
+	if c.DisablePending {
+		return fmt.Errorf("NATIVE_SMB_DISABLE_PENDING")
 	}
 	if e = ensureNativeSMB(); e != nil {
-		return e
-	}
-	if e = migrateNativeSMBVolumes(cat, &c); e != nil {
 		return e
 	}
 	sid, e := nativeShareSID()
@@ -402,6 +436,14 @@ func setNativeSMB(enabled bool) error {
 	}
 	guest, e := nativeGuestSID()
 	if e != nil {
+		return e
+	}
+	// A verified USB peer needs its scoped Windows rule before we publish
+	// shares. With no connected peers, USB admission installs the rule later.
+	if e = ensureNativeSMBUSBPermissions(); e != nil {
+		return fmt.Errorf("NATIVE_SMB_USB_PERMISSIONS_UNCONFIRMED: %w", e)
+	}
+	if e = migrateNativeSMBVolumes(cat, &c); e != nil {
 		return e
 	}
 	var failures []error
@@ -552,23 +594,23 @@ func setNativeSMB(enabled bool) error {
 			failures = append(failures, e)
 		}
 	}
-	scopes, e := usbgateway.NativeSMBScopes()
-	if e != nil {
-		return errors.Join(errors.Join(failures...), e)
-	}
-	if len(scopes) != 0 {
-		ruleScopes := make([]netconfig.NativeSMBServiceScope, 0, len(scopes))
-		for _, scope := range scopes {
-			ruleScopes = append(ruleScopes, netconfig.NativeSMBServiceScope{GUID: scope.GUID, Peer: scope.Peer})
-		}
-		script, e := netconfig.NativeSMBServicesRules(ruleScopes)
-		if e != nil {
-			return e
-		}
-		failures = append(failures, netconfig.Run(script, log.New(io.Discard, "", 0)))
-	}
-
 	return errors.Join(failures...)
+}
+
+func ensureNativeSMBUSBPermissions() error {
+	scopes, err := usbgateway.NativeSMBScopes()
+	if err != nil || len(scopes) == 0 {
+		return err
+	}
+	rules := make([]netconfig.NativeSMBServiceScope, 0, len(scopes))
+	for _, scope := range scopes {
+		rules = append(rules, netconfig.NativeSMBServiceScope{GUID: scope.GUID, Peer: scope.Peer})
+	}
+	script, err := netconfig.NativeSMBServicesRules(rules)
+	if err != nil {
+		return err
+	}
+	return netconfig.Run(script, log.New(io.Discard, "", 0))
 }
 
 // Cancellation revokes selected membership while holding the same operation
@@ -805,6 +847,9 @@ func NativeSMBStatus() NativeSMBInfo {
 		}
 	}
 	info.Enabled = info.Shared > 0
+	if c.DisablePending {
+		info.Problem = "NATIVE_SMB_DISABLE_PENDING：正在完成關閉共享。"
+	}
 	info.ConnectURL = nativeSMBConnectURL(sharedNames)
 	if !info.Ready && info.Problem == "" {
 		info.Problem = "Windows SMB 服務不可用或已停止"

@@ -43,6 +43,9 @@ var applicationExitCleanupPending atomic.Bool
 // Exit UI must not treat isolation restoration as proof that the independent
 // network/session cleanup succeeded. Detailed evidence remains in the result.
 func ApplicationExitCleanupError() error {
+	if err := ipadncm.ClearApplicationNetworkForExit(); err != nil {
+		return err
+	}
 	if applicationExitCleanupPending.Load() {
 		return fmt.Errorf("APPLICATION_EXIT_CLEANUP_PENDING")
 	}
@@ -96,6 +99,12 @@ func Main() {
 	startuptelemetry.Init()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if len(os.Args) == 2 && os.Args[1] == "--ssh-uac-verify" {
+		if windows.GetCurrentProcessToken().IsElevated() {
+			os.Exit(0)
+		}
+		os.Exit(2)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--core-service" {
 		runCoreService()
 		return
@@ -159,10 +168,19 @@ func runApplication(ctx context.Context, cancel context.CancelFunc, service bool
 			return
 		}
 	}
+	if resident || uninstall {
+		exe, e := os.Executable()
+		if e != nil || connectioninstall.Verify(exe) != nil {
+			dialog("啟動來源驗證未通過。請重新執行安裝程式。", 0x10)
+			return
+		}
+	}
 	if !service && !uninstall {
 		if remoteInstallID == "" {
-			if err := connectioninstall.PreflightLocalInstallationForSetup(version); err != nil {
-				dialog("安裝前檢查未通過。\n"+err.Error(), 0x10)
+			// An owned older entry can forward to the current service image.
+			// Release selection belongs to the setup wizard and installer.
+			if err := connectioninstall.PreflightLocalInstallation(); err != nil {
+				dialog("啟動前檢查未通過。\n"+err.Error(), 0x10)
 				return
 			}
 		}
@@ -177,18 +195,12 @@ func runApplication(ctx context.Context, cancel context.CancelFunc, service bool
 			return
 		}
 	}
-	if resident || uninstall {
-		exe, e := os.Executable()
-		if e != nil || connectioninstall.Verify(exe) != nil {
-			dialog("啟動來源驗證未通過。請重新執行安裝程式。", 0x10)
-			return
-		}
-	}
 	if !service && !preparedInstall && remoteInstallID == "" {
 		if exe, err := os.Executable(); err == nil && connectioninstall.Verify(exe) == nil {
 			if binding, err := connectioninstall.CurrentCoreBinding(); err == nil {
 				if !strings.EqualFold(binding.Executable, exe) {
 					if connectioninstall.Verify(binding.Executable) != nil {
+						dialog("無法核對目前安裝版本的啟動來源。", 0x10)
 						return
 					}
 					args := []string{}
@@ -199,15 +211,20 @@ func runApplication(ctx context.Context, cancel context.CancelFunc, service bool
 						args = []string{"--uninstall"}
 					}
 					child := exec.Command(binding.Executable, args...)
-					if child.Start() == nil {
-						_ = child.Process.Release()
+					if err := child.Start(); err != nil {
+						dialog("無法開啟目前安裝的 USB Link。\n"+err.Error(), 0x10)
+						return
 					}
+					_ = child.Process.Release()
 					return
 				}
 				if !uninstall {
 					runCoreLoginUI(ctx, cancel, exe, resident)
 					return
 				}
+			} else if !uninstall {
+				dialog("無法核對已安裝程式的背景核心。\n"+err.Error(), 0x10)
+				return
 			}
 		}
 	}
@@ -374,6 +391,15 @@ func runApplication(ctx context.Context, cancel context.CancelFunc, service bool
 		return
 	}
 	memorydiag.RecordStage("parent_installation_ready")
+	if !uninstall {
+		if e := ipadncm.RecoverVPNAtStartup(); e != nil {
+			r.Stage, r.Error = "VPN_RECOVERY_REQUIRED", e.Error()
+			_, _ = save(r)
+			coreStartupStopped(service, r.Stage, e)
+			runRecoveryMaintenance(r, recoveryDir, installed, resident, cancel)
+			return
+		}
+	}
 	if service && !uninstall {
 		coreterm.Stage("startup_recovery", "")
 		// Observe the existing strict reboot fence before slow legacy cleanup.
@@ -673,7 +699,13 @@ func runApplication(ctx context.Context, cancel context.CancelFunc, service bool
 		dialog("無法開啟連線視窗："+uiError, 0x10)
 		return
 	}
-	defer func() { cancel(); closeUI() }()
+	defer func() {
+		cancel()
+		if err := ipadncm.ClearApplicationNetworkForExit(); err != nil {
+			log.Printf("APP_NETWORK_EXIT_CLEANUP_PENDING: %v", err)
+		}
+		closeUI()
+	}()
 	memorydiag.RecordStage("parent_ui_monitor_started")
 	macPayload, pe := macArchive("assets/mac-payload.zip")
 	macManifest, me := payload.ReadFile("assets/mac-sources.json")
@@ -833,9 +865,12 @@ func runApplication(ctx context.Context, cancel context.CancelFunc, service bool
 		ipadncm.SetMonitorStatus("WAITING_SHARED_HOST", "")
 		lease := usbhost.NewAttemptLease(ctx, usbhost.AcquireSharedHost)
 		if !startupopt.Enabled(startupopt.ParallelPrepare) {
-			joinError := lease.Join()
+			joinError := ipadncm.JoinIPadSharedHost(lease)
 			if joinError != nil {
 				lease.Close()
+				if errors.Is(joinError, ipadncm.ErrSharedHostAttachmentChanged) {
+					continue
+				}
 				break
 			}
 			ipadncm.RecordSharedHostTiming()
@@ -880,7 +915,7 @@ func runApplication(ctx context.Context, cancel context.CancelFunc, service bool
 		softwareConsentContext.Store(nil)
 		lease.Close()
 		ipadncm.SetConnectionContext(ctx)
-		if reason := authorization.SecurityFailure(); reason != "" {
+		if reason := authorization.SecurityFailureAfterAttempt(r.Stage == "USB_CONNECTION_NOT_ALLOWED" && r.USBDriver == nil); reason != "" {
 			r.Error = reason
 		}
 		if b, e := json.Marshal(r); e != nil || attemptHistory.Add(b) != nil {

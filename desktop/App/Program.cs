@@ -16,6 +16,7 @@ namespace Suhang.Desktop;
 internal static class Program
 {
     public static bool Preview = false;
+    public static bool StartHidden;
     public static bool SecurityPreview = false;
     public static bool SecuritySmoke = false;
     public static bool SMBWireSmoke = false;
@@ -34,6 +35,8 @@ internal static class Program
     public static void Main(string[] args)
     {
         if (args.Contains("--process-signature-worker")) { Environment.ExitCode = ProcessSignatureWorker.Run(); return; }
+        if (args.Contains("--ssh-uac-verify")) { Environment.ExitCode = WindowsUAC.IsElevated() ? 0 : 2; return; }
+        if (args.Contains("--ssh-uac-trigger")) { Environment.ExitCode = WindowsUAC.RunElevatedVerify(); return; }
 #if USBLINK_DESIGN_TOOLS
         if (args.Contains("--device-status-smoke")) { Environment.ExitCode = DeviceStatusSmoke.Run(args); return; }
         if (args.Contains("--disk-usage-smoke")) { Environment.ExitCode = DiskUsageSmoke.Run(); return; }
@@ -54,6 +57,7 @@ internal static class Program
 #else
         if (args.Any(arg => arg.Contains("preview", StringComparison.Ordinal) || arg.Contains("smoke", StringComparison.Ordinal))) return;
 #endif
+        StartHidden = !Preview && args.Contains("--start-hidden");
         LaunchTelemetry.Mark("renderer-main");
         AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
     }

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -28,15 +29,36 @@ type Account struct {
 	Name string `json:"name"`
 }
 type Status struct {
-	Installed bool      `json:"installed"`
-	State     string    `json:"state"`
-	StartMode string    `json:"start_mode"`
-	Accounts  []Account `json:"accounts"`
-	SID       string    `json:"sid"`
-	Username  string    `json:"username"`
-	Path      string    `json:"path"`
-	Shared    bool      `json:"shared"`
-	Keys      []Key     `json:"keys"`
+	Installed         bool      `json:"installed"`
+	State             string    `json:"state"`
+	StartMode         string    `json:"start_mode"`
+	Accounts          []Account `json:"accounts"`
+	SID               string    `json:"sid"`
+	Username          string    `json:"username"`
+	Path              string    `json:"path"`
+	Shared            bool      `json:"shared"`
+	Keys              []Key     `json:"keys"`
+	ListenAddresses   []string  `json:"listen_addresses"`
+	PasswordAuth      *bool     `json:"password_auth"`
+	Executable        string    `json:"executable,omitempty"`
+	USBOnlyConfigured bool      `json:"usb_only_configured"`
+	USBOnlyLocked     bool      `json:"usb_only_locked"`
+	USBMacPermit      bool      `json:"usb_mac_permit"`
+	USBLockProblem    string    `json:"usb_lock_problem,omitempty"`
+}
+
+// The lock only covers TCP/22, so require the effective configuration to
+// expose no other SSH listener ports before reporting USB-only protection.
+func (s Status) ListensOnlyOnSSHPort() bool {
+	if !s.Installed || len(s.ListenAddresses) == 0 {
+		return false
+	}
+	for _, address := range s.ListenAddresses {
+		if _, port, err := net.SplitHostPort(address); err != nil || port != "22" {
+			return false
+		}
+	}
+	return true
 }
 
 // Data goes to stdin, never into PowerShell source or command interpolation.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 type setupAttemptEvent struct {
@@ -33,6 +36,14 @@ type setupAttemptReport struct {
 }
 
 func runSetupWizard(ctx context.Context) {
+	if self, err := os.Executable(); err == nil {
+		dependencies.Default.SetOfflineArchiveSource(func(a dependencies.Asset) string {
+			if archive := dependencies.SetupOfflineArchive(a, self); archive != "" {
+				return archive
+			}
+			return connectioninstall.LocalDependencyArchive(a)
+		})
+	}
 	var attemptMu sync.Mutex
 	var attempt *setupAttemptReport
 	record := func(stage, state string, err error) {
@@ -58,7 +69,8 @@ func runSetupWizard(ctx context.Context) {
 		return
 	}
 	installed, open, err := setupwizard.Run(ctx, setupwizard.Config{
-		Version: version,
+		Version:        version,
+		InitialOptions: setupwizard.LoadComponentOptions(version),
 		Inspect: func() (string, []byte) {
 			report := connectioninstall.InspectInstallation()
 			attemptMu.Lock()
@@ -80,6 +92,11 @@ func runSetupWizard(ctx context.Context) {
 			attemptMu.Lock()
 			attempt = &setupAttemptReport{Before: before}
 			attemptMu.Unlock()
+			// Save the confirmed selection before the official installers run.
+			// A reboot can interrupt an installer before it returns its exit code.
+			if err := setupwizard.SaveComponentOptions(version, options); err != nil {
+				record("componentSelection", "failed", err)
+			}
 			defer func() {
 				attemptMu.Lock()
 				defer attemptMu.Unlock()
@@ -103,10 +120,29 @@ func runSetupWizard(ctx context.Context) {
 				progress(text)
 			})
 			defer unsubscribe()
-			return setupwizard.Install(work, options, setupwizard.InstallationActions{
-				Check:   checkBundledInstallation,
-				Record:  record,
-				Prepare: func(ctx context.Context, id string) error { _, e := dependencies.Ensure(ctx, id); return e },
+			path, result = setupwizard.Install(work, options, setupwizard.InstallationActions{
+				Check:  checkBundledInstallation,
+				Record: record,
+				Prepare: func(ctx context.Context, id string) error {
+					source, err := dependencies.PrepareForSetup(ctx, id)
+					if err != nil || id != "apple-driver" {
+						return err
+					}
+					system, err := windows.GetSystemDirectory()
+					if err != nil {
+						return err
+					}
+					progress("正在将经过验证的 Apple USB 驱动加入 Windows 驱动库…")
+					var driver DriverPreparation
+					registerAppleUSBDriver(ctx, system, source, &driver, nil)
+					if driver.Error != "" {
+						return errors.New(driver.Error)
+					}
+					if driver.RebootRequired {
+						return errors.New("Windows 要求重启以完成 Apple USB 驱动准备。重启后请重新打开 USB Link 安装向导。")
+					}
+					return nil
+				},
 				Cleanup: func(ctx context.Context) error {
 					preparing.Store(false)
 					backup, e := connectioninstall.RepairDeletedInstallation(ctx)
@@ -119,7 +155,7 @@ func runSetupWizard(ctx context.Context) {
 					return e
 				},
 				Progress: progress,
-				Install: func(work context.Context) (string, error) {
+				Install: func(work context.Context, cleanupOnly bool) (string, error) {
 					preparing.Store(false)
 					phaseCtx, stopPhases := context.WithCancel(work)
 					phasesDone := make(chan struct{})
@@ -136,7 +172,7 @@ func runSetupWizard(ctx context.Context) {
 							}
 						}
 					}()
-					installed, err := installBundledRelease(work)
+					installed, err := installBundledRelease(work, cleanupOnly)
 					repairStatus := connectioninstall.ProtectedStoreRepairStatus()
 					if strings.HasPrefix(repairStatus, "failed") {
 						record("protectedStoreRepair", "failed", errors.New(repairStatus))
@@ -148,6 +184,12 @@ func runSetupWizard(ctx context.Context) {
 					return installed, err
 				},
 			})
+			if result == nil {
+				if err := setupwizard.SaveComponentOptions(version, setupwizard.Options{}); err != nil {
+					record("componentSelectionCleanup", "failed", err)
+				}
+			}
+			return path, result
 		},
 	})
 	if err != nil {

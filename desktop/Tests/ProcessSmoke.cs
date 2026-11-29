@@ -34,6 +34,12 @@ public sealed partial class Dashboard
             Require(ProcessRate.Format(1048576)=="1.0 MB/s" && ProcessRate.Format(1024)=="1.0 KB/s" && ProcessRate.Format(0)=="0.0 KB/s", "rate unit boundary");
             Require(ProcessRate.Format(null)=="—" && ProcessRate.Format(double.NaN)=="—" && ProcessRate.Format(-1)=="—", "unknown rates must not become zero");
             var sample = new RunningProgram(800,10,"test.exe","","",null,null,new("unverified"));
+            var first = sample with { NetworkReceive = 512, NetworkSend = 256 };
+            var second = sample with { Pid = 801, NetworkReceive = 1024, NetworkSend = 512 };
+            var group = TaskManagerView.SummarizeGroup([first, second]);
+            Require(group.GroupCount == 2 && group.NetworkReceive == 1536 && group.NetworkSend == 768, "group sums download and upload separately");
+            Require(TaskManagerView.SummarizeGroup([first, second with { NetworkSend = null }]).NetworkSend == null,
+                "unknown per-PID samples remain unknown in the aggregate");
             var ledger = new ProcessIoLedger();
             Require(ledger.Sample([sample],0,true,false)[0].DiskRead==null,"first interval is unknown");
             ledger.Add(800,1,read:1048576,receive:1024,send:2048);
@@ -88,14 +94,26 @@ public sealed partial class Dashboard
             Require(missing.IsGeneric && unnamed.IsGeneric && missing.Child is not Image, "programs without an icon keep the generic program icon");
             for (var attempt = 0; attempt < 3; attempt++) {
                 OpenSecurity(); var tm = taskManager!; var window = securityWindow!; var frame = window.Owner;
-                Require(securityTabs!.SelectedIndex == TasksTab && ((TabItem)securityTabs.Items[0]!).Header as string == "工作管理員", "the task manager is the first security tab");
+                frame.RequestedThemeVariant = Program.DarkPreview ? ThemeVariant.Dark : ThemeVariant.Light;
+                Require(securityTabs!.SelectedIndex == TasksTab && ((TabItem)securityTabs.Items[0]!).Header as string == "程式規則", "the task manager is the first security tab");
                 Require(tm.Inventory == null && !tm.IsSampling, "preview must not inspect host processes");
-                Require(Enumerable.Range(0, 5).Select(i => ((TabItem)securityTabs.Items[i]!).Header as string).SequenceEqual(new[] { "工作管理員", "USB 網關", "全機手動規則", "目前連線", "USB 裝置" }), "tab order");
+                Require(Enumerable.Range(0, 5).Select(i => ((TabItem)securityTabs.Items[i]!).Header as string).SequenceEqual(new[] { "程式規則", "USB 直連", "Windows 防火牆", "OpenSSH", "連線診斷" }), "tab order");
                 Require(window.GetVisualDescendants().OfType<Button>().All(b => (AutomationProperties.GetName(b) ?? "") != "工作管理員"), "no separate task manager header button");
                 Require(tm.Programs.Length == 9 && tm.List.ItemCount == 9, "all running fixtures shown");
+                frame.Width = 1120; frame.Height = 800;
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { }, Avalonia.Threading.DispatcherPriority.Background);
                 window.UpdateLayout();
-                var icons = tm.List.GetVisualDescendants().OfType<ProgramIconView>().ToArray();
-                Require(icons.Length == 9 && icons.Count(i => i.IsGeneric) == 7 && icons.Count(i => i.Child is Image) == 2, $"two cached shell icons and the generic fallback for the rest ({icons.Count(i => i.IsGeneric)} generic of {icons.Length})");
+                foreach (var program in tm.Programs)
+                {
+                    tm.List.ScrollIntoView(program);
+                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { }, Avalonia.Threading.DispatcherPriority.Background);
+                    window.UpdateLayout();
+                    var icon = tm.List.ContainerFromItem(program)?.GetVisualDescendants().OfType<ProgramIconView>().SingleOrDefault();
+                    var cached = program.Name is "Browser.exe" or "explorer.exe";
+                    Require(icon != null && icon.IsGeneric != cached && (icon.Child is Image) == cached,
+                        $"scrolling to {program.Name} must show its cached shell icon or the generic fallback (window {frame.Bounds.Size}, viewport {tm.List.Bounds.Height:F0}, realized {tm.List.ContainerFromItem(program) != null}, generic {icon?.IsGeneric}, cached {ProgramIcons.TryGet(program.Path, out _)})");
+                }
+                tm.List.ScrollIntoView(0);
                 var invalid = tm.Programs.Single(p => p.Trust.Status == "invalid");
                 Require(invalid.Risk.StartsWith("可疑"), "tampered executable explanation");
                 Require((invalid with { Trust = ProcessTrust.FromCode(0x800B0100) }).Risk.Contains("暫存"), "temporary unsigned executable explanation");
@@ -125,7 +143,7 @@ public sealed partial class Dashboard
                 Require(tm.DetailText.Text!.Contains("時間戳記") && tm.DetailPill.Label.Text!.Contains("簽章有效"), "expired leaf with accepted timestamp remains valid");
                 tm.List.SelectedItem = invalid;
                 if (attempt == 0) {
-                    securityTabs.SelectedIndex = GatewayTab; window.UpdateLayout();
+                    securityTabs.SelectedIndex = DiagnosticsTab; window.UpdateLayout();
                     Require(securityCount.IsVisible && !tm.View.IsAttachedToVisualTree() && !tm.IsSampling, "the task view detaches and stops with its tab");
                     securityTabs.SelectedIndex = TasksTab; window.UpdateLayout();
                     Require(!securityCount.IsVisible && tm.View.IsAttachedToVisualTree() && tm.List.ItemCount == 9, "the task view returns with its rows");
@@ -161,12 +179,24 @@ public sealed partial class Dashboard
                     var fixture = tm.Programs[0];
                     tm.Programs = Enumerable.Range(0, 1500).Select(i => fixture with { Pid = 10000 + i, Started = i, Name = "Program " + i }).ToArray();
                     tm.Render(); window.UpdateLayout();
-                    Require(tm.List.ItemCount == 1500, "large process inventory not truncated");
+                    var summary = tm.List.Items.Cast<RunningProgram>().Single();
+                    Require(summary.GroupCount == 1500, "grouped inventory keeps the full process count");
+                    tm.List.ScrollIntoView(summary);
+                    window.UpdateLayout();
+                    var expand = tm.List.ContainerFromItem(summary)!.GetVisualDescendants().OfType<Button>()
+                        .Single(b => (AutomationProperties.GetName(b) ?? "").StartsWith("展開"));
+                    expand.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    Require(tm.List.ItemCount == 1501 && tm.List.Items.Cast<RunningProgram>().Count(p => p.GroupChild) == 1500,
+                        "expanding a program shows each PID");
+                    window.GetVisualDescendants().OfType<CheckBox>().Single(c => Equals(c.Content, "依程式分組")).IsChecked = false;
+                    window.UpdateLayout();
+                    Require(tm.List.ItemCount == 1500 && tm.List.Items.Cast<RunningProgram>().All(p => p.GroupCount == 0 && !p.GroupChild),
+                        "turning grouping off shows the full flat inventory");
                     Require(tm.List.GetVisualDescendants().OfType<ListBoxItem>().Count() < 100, "large process inventory virtualized");
                 }
                 window.Close(); Require(securityWindow == null && taskManager == null && !tm.IsSampling && tm.Inventory == null, "window lifecycle cleanup");
             }
-            Console.WriteLine("PROCESS_UI_SMOKE_OK: classification, real worker pipe, sorting, search, attention, selection, themes, 1500 rows and lifecycle");
+            Console.WriteLine("PROCESS_UI_SMOKE_OK: classification, real worker pipe, sorting, search, attention, selection, themes, grouping, 1500 rows and lifecycle");
             (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown(0);
         } catch (Exception e) {
             Console.Error.WriteLine("PROCESS_UI_SMOKE_FAILED: " + e);

@@ -168,39 +168,8 @@ func writeCoreBinding(v CoreServiceBinding, old *CoreServiceBinding) error {
 		return fmt.Errorf("CORE_BINDING_CHANGED")
 	}
 	path := filepath.Join(root, coreBindingFile)
-	sd, e := windows.SecurityDescriptorFromString("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
-	if e != nil {
-		return e
-	}
-	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-	temp := path + ".tmp"
-	h, e := windows.CreateFile(windows.StringToUTF16Ptr(temp), windows.GENERIC_READ|windows.GENERIC_WRITE, 0, &sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if e != nil {
-		return fmt.Errorf("CORE_BINDING_WRITE_PENDING")
-	}
-	defer os.Remove(temp)
-	f := os.NewFile(uintptr(h), temp)
-	if f == nil {
-		windows.CloseHandle(h)
-		return fmt.Errorf("CORE_BINDING_WRITE_FAILED")
-	}
-	_, e = f.Write(b)
-	if e == nil {
-		e = f.Sync()
-	}
-	ce := f.Close()
-	if e != nil || ce != nil {
-		return fmt.Errorf("CORE_BINDING_WRITE_FAILED")
-	}
-	if _, e = coreProtectedRead(temp, false, false); e != nil {
-		return e
-	}
-	flags := uint32(windows.MOVEFILE_WRITE_THROUGH)
-	if old != nil {
-		flags |= windows.MOVEFILE_REPLACE_EXISTING
-	}
-	if e = windows.MoveFileEx(windows.StringToUTF16Ptr(temp), windows.StringToUTF16Ptr(path), flags); e != nil {
-		return e
+	if e = publishProtectedRecord(path, b, old != nil); e != nil {
+		return fmt.Errorf("CORE_BINDING_WRITE_FAILED: %w", e)
 	}
 	got, found, e = readCoreBinding()
 	if e != nil || !found || got != v {
@@ -384,18 +353,31 @@ func StartCoreService() (result error) {
 	if state.State == svc.Running {
 		return nil
 	}
-	if state.State != svc.Stopped {
+	if state.State != svc.Stopped && state.State != svc.StartPending {
 		return fmt.Errorf("CORE_SERVICE_TRANSITION_PENDING")
 	}
-	if e = s.Start(); e != nil {
-		if errors.Is(e, windows.ERROR_SERVICE_REQUEST_TIMEOUT) {
-			// SCM gives no reason; the state and exit codes tell a core that
-			// ended before dispatching from one that is still starting.
+	if state.State == svc.Stopped {
+		e = s.Start()
+	}
+	if e != nil {
+		// SCM may return before the service reports readiness, or a delayed
+		// automatic start may win the race. Continue only after native readback
+		// confirms that this already verified service is running or starting.
+		if errors.Is(e, windows.ERROR_SERVICE_REQUEST_TIMEOUT) || errors.Is(e, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 			if st, qe := s.Query(); qe == nil {
-				return fmt.Errorf("start_service: %w (%s)", e, formatCoreServiceExit(&coreServiceExit{uint32(st.State), st.Win32ExitCode, st.ServiceSpecificExitCode}))
+				switch st.State {
+				case svc.Running:
+					return nil
+				case svc.StartPending:
+					e = nil
+				default:
+					return fmt.Errorf("start_service: %w (%s)", e, formatCoreServiceExit(&coreServiceExit{uint32(st.State), st.Win32ExitCode, st.ServiceSpecificExitCode}))
+				}
 			}
 		}
-		return fmt.Errorf("start_service: %w", e)
+		if e != nil {
+			return fmt.Errorf("start_service: %w", e)
+		}
 	}
 	end := time.Now().Add(30 * time.Second)
 	for time.Now().Before(end) {

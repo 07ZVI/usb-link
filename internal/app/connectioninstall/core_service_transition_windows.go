@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-	"unsafe"
 )
 
 const coreTransitionFile = "core-service-transition.json"
@@ -57,28 +56,9 @@ func writeCoreTransition(t coreServiceTransition) error {
 	if e != nil || len(b) > 4096 {
 		return fmt.Errorf("CORE_SERVICE_TRANSITION_INVALID")
 	}
-	sd, e := windows.SecurityDescriptorFromString("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
-	if e != nil {
-		return e
-	}
-	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
 	path := filepath.Join(root, coreTransitionFile)
-	h, e := windows.CreateFile(windows.StringToUTF16Ptr(path), windows.GENERIC_READ|windows.GENERIC_WRITE, 0, &sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if e != nil {
-		return e
-	}
-	f := os.NewFile(uintptr(h), path)
-	if f == nil {
-		windows.CloseHandle(h)
-		return fmt.Errorf("CORE_SERVICE_TRANSITION_WRITE_FAILED")
-	}
-	_, e = f.Write(b)
-	if e == nil {
-		e = f.Sync()
-	}
-	ce := f.Close()
-	if e != nil || ce != nil {
-		return fmt.Errorf("CORE_SERVICE_TRANSITION_WRITE_FAILED")
+	if e = publishProtectedRecord(path, b, false); e != nil {
+		return fmt.Errorf("CORE_SERVICE_TRANSITION_WRITE_FAILED: %w", e)
 	}
 	got, found, e := readCoreTransition()
 	if e != nil || !found || !equalCoreTransition(got, t) {

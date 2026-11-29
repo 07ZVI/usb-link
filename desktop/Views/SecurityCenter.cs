@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -15,6 +17,9 @@ public sealed partial class Dashboard
         // Preview-only regression: closing and reopening must release logical
         // parents, and scoped editor windows must attach to the current owner.
         try {
+            if (new[] { "", "0", "445", "10690", "65536", "abc" }.Any(value => ValidVPNPort(value, out _)) ||
+                !ValidVPNPort("1080", out var port) || port != 1080)
+                throw new InvalidOperationException("Proxy port field must reject invalid and reserved ports");
             if (smbAccountName != null || smbPassword != null || smbNewPassword != null || smbAccountProblem != null || smbGuest != null)
                 throw new InvalidOperationException("account controls constructed before opening");
             if (!ReferenceEquals(Icons.SharedGeometry(Icons.Shield), Icons.SharedGeometry(Icons.Shield)))
@@ -30,25 +35,25 @@ public sealed partial class Dashboard
             }
             RunSMBAccountSmoke();
             RunOpenSSHSmoke();
+            RunVPNSmoke();
             for (var i = 0; i < 3; i++) {
                 SeedSecurityPreview();
                 if (renderedSecurityTabs.Count != 0 || connectionRows.Children.Count != 1)
                     throw new InvalidOperationException("hidden security lists populated before selection");
-                securityTabs!.SelectedIndex = RulesTab; RenderSecurityTab();
-                securityTabs.SelectedIndex = ConnectionsTab; RenderSecurityTab();
-                securityTabs.SelectedIndex = UsbTab; RenderSecurityTab();
+                securityTabs!.SelectedIndex = FirewallTab; RenderSecurityTab();
+                securityTabs.SelectedIndex = DiagnosticsTab; RenderSecurityTab();
                 if (firewallRows.Children.Count != 2 || connectionRows.Children.Count != 1 || usbRows.Children.Count != 11) throw new InvalidOperationException("security event rendering");
                 var connection = connectionRows.Children[0];
-                securityTabs.SelectedIndex = GatewayTab; securityTabs.SelectedIndex = ConnectionsTab; RenderSecurityTab();
+                securityTabs.SelectedIndex = GatewayTab; securityTabs.SelectedIndex = DiagnosticsTab; RenderSecurityTab();
                 if (!ReferenceEquals(connection, connectionRows.Children[0])) throw new InvalidOperationException("unchanged security tab rebuilt");
                 securityBusy=true;securityPendingID=new string('c',32);securityPendingAction="security-refresh";
                 using(var stale=JsonDocument.Parse("""{"request_id":"dddddddddddddddddddddddddddddddd","action":"security-refresh","problem":"stale"}"""))UpdateSecurity(stale.RootElement);
                 if(!securityBusy)throw new InvalidOperationException("stale security reply settled pending request");
                 using(var failure=JsonDocument.Parse("""{"request_id":"cccccccccccccccccccccccccccccccc","action":"security-refresh","problem":"Example read error"}"""))UpdateSecurity(failure.RootElement);
-                if(securityBusy||!securityRefresh.IsEnabled||connectionRows.Children[0]!=connection||!securityProblem.IsVisible)throw new InvalidOperationException("security failure must retain observations and recover controls");
+                if(securityBusy||!securityRefresh!.IsEnabled||connectionRows.Children[0]!=connection||!securityProblem.IsVisible)throw new InvalidOperationException("security failure must retain observations and recover controls");
                 FailSecurityRequest("Example timeout");
-                if(securityBusy||!securityRefresh.IsEnabled||connectionRows.Children[0]!=connection)throw new InvalidOperationException("security timeout recovery");
-                if(i==0){SeedSecurityPreview();securityTabs.SelectedIndex=UsbTab;RenderSecurityTab();
+                if(securityBusy||!securityRefresh!.IsEnabled||connectionRows.Children[0]!=connection)throw new InvalidOperationException("security timeout recovery");
+                if(i==0){SeedSecurityPreview();securityTabs.SelectedIndex=DiagnosticsTab;RenderSecurityTab();
                     var groupLabels=usbRows.Children.OfType<Border>().Where(b=>b.Child is TextBlock).Select(b=>((TextBlock)b.Child!).Text).ToArray();
                     if(!groupLabels.SequenceEqual(new[]{"輸入裝置 · 2","儲存裝置 · 1","網路裝置 · 1","控制裝置 · 1","其他與未知裝置 · 1"}))throw new InvalidOperationException("USB grouping must put input first and unknown last");
                     var usbVisuals=Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(usbRows).ToArray();
@@ -105,11 +110,24 @@ public sealed partial class Dashboard
             revoke.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(securityWindow.OwnedWindows.Single()).OfType<Button>().Single(b=>Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(b).OfType<TextBlock>().Any(t=>t.Text=="撤銷授權")).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
             if(securityWindow.OwnedWindows.Count!=0||gatewayRevoked!=@"C:\Programs\Trusted.exe")throw new InvalidOperationException("confirming the revoke dialog must revoke the selected program");
-            securityMode.Text="介面預覽 · 簽章範例，不代表實際程式驗證";
             SaveSecurityPreview(securityWindow,"usb-link-gateway-signatures-0138.png");
             securityWindow.Close();
             using(var gateway=JsonDocument.Parse("""{"active_links":1,"grants":[{"path":"C:\u005cPrograms\u005cExample.exe","decision":"allow"}],"problem":""}""")){UpdateGateway(gateway.RootElement);if(gatewayRows.Children.Count!=1)throw new InvalidOperationException("gateway grants");}
-            using(var request=JsonDocument.Parse("""{"request":{"id":"aaaaaaaaaaaaaaaaaaaaaaaa","path":"C:\u005cPrograms\u005cExample.exe","direction":"outbound","protocol":"UDP","remote":"10.6.9.2:4000"}}""")){ShowGatewayRequest(request.RootElement);if(gatewayPrompt==null)throw new InvalidOperationException("gateway prompt missing");SaveSecurityPreview(gatewayPrompt,"usb-link-permission-0.8.7.png");gatewayPrompt.Close();if(gatewayPrompt!=null)throw new InvalidOperationException("gateway prompt close");}
+            using (var firstRequest = JsonDocument.Parse("""{"request":{"id":"aaaaaaaaaaaaaaaaaaaaaaaa","path":"C:\u005cPrograms\u005cExample.exe","direction":"outbound","protocol":"UDP","remote":"10.6.9.2:4000"}}"""))
+            using (var secondRequest = JsonDocument.Parse("""{"request":{"id":"bbbbbbbbbbbbbbbbbbbbbbbb","path":"C:\u005cPrograms\u005cOther.exe","direction":"outbound","protocol":"TCP","remote":"10.6.9.2:4001"}}"""))
+            {
+                ShowGatewayRequest(firstRequest.RootElement);
+                var firstPrompt = gatewayPrompt ?? throw new InvalidOperationException("gateway prompt missing");
+                ShowGatewayRequest(secondRequest.RootElement);
+                ShowGatewayRequest(secondRequest.RootElement);
+                if (gatewayPrompt != firstPrompt || gatewayRequests.Count != 1) throw new InvalidOperationException("permission requests must queue and deduplicate");
+                SaveSecurityPreview(firstPrompt, "usb-link-permission-0.8.7.png");
+                firstPrompt.Close();
+                var secondPrompt = gatewayPrompt ?? throw new InvalidOperationException("queued permission request did not open");
+                if (secondPrompt == firstPrompt || gatewayRequests.Count != 0) throw new InvalidOperationException("permission request queue did not advance");
+                secondPrompt.Close();
+                if (gatewayPrompt != null) throw new InvalidOperationException("gateway prompt close");
+            }
             foreach(var sample in new[]{("Valid","Publisher","valid"),("NotSigned","","unsigned"),("HashMismatch","Claimed publisher","invalid"),("NotTrusted","Claimed publisher","untrusted"),("UnknownError","","unverified"),("Valid","","unverified"),("unexpected","Publisher","unverified")}){
                 var signature=ExecutableSignature.Parse(JsonSerializer.Serialize(new{status=sample.Item1,publisher=sample.Item2}));
                 if((signature.Status is "invalid" or "untrusted")&&signature.Tone!="Error")throw new InvalidOperationException("invalid signatures must warn in red");
@@ -133,9 +151,10 @@ public sealed partial class Dashboard
             (Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.Shutdown(1);
         }
     }
-    void SaveSecurityPreview(Window window,string name,bool usb=false){
+    void SaveSecurityPreview(Window? window,string name,bool usb=false){
         if(!Program.SecuritySmoke)return;
-        if(usb){var tabs=Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<TabControl>().FirstOrDefault();if(tabs!=null)tabs.SelectedIndex=UsbTab;}
+        if(window is null)throw new InvalidOperationException("Security preview window is unavailable");
+        if(usb){var tabs=Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window).OfType<TabControl>().FirstOrDefault();if(tabs!=null)tabs.SelectedIndex=DiagnosticsTab;}
         window.UpdateLayout();
         using var bitmap=new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width,(int)window.Bounds.Height),new Vector(96,96));
         bitmap.Render(window);bitmap.Save(System.IO.Path.Combine("/private/tmp",name));
@@ -148,98 +167,220 @@ public sealed partial class Dashboard
         """);
         UpdateSecurity(sample.RootElement);
     }
+
     PageHost? securityWindow;
     StackPanel firewallRows = new() { Spacing = 12 }, connectionRows = new() { Spacing = 12 }, usbRows = new() { Spacing = 12 };
-    TextBlock securityMode = Hint("手動應用程式規則 · 不變更預設聯網方式");
+    StatusPill? fwAllowPill, fwBlockPill, fwWarnPill, diagUsbPill, diagTcpPill;
+    Control? diagUsbSection, diagTcpSection, diagDivider;
+    readonly StackPanel overviewUsbRows = new() { Spacing = 4 };
+    readonly TextBlock overviewUsbCount = Label("USB 裝置", Scale.Subheadline, FontWeight.SemiBold);
     Notice securityProblem = new();
     TextBlock securityCount = Label("正在讀取 USB 授權…", Scale.Caption, key: "Subtle");
+    string securityObservationFooter = "正在讀取安全資料…";
     Button? discardPendingButton;
     bool securityBusy;
-    string securityPendingID="",securityPendingAction="";
+    string securityPendingID = "", securityPendingAction = "";
     DispatcherTimer? securityTimer;
-    Button securityRefresh=null!;
+    Button? securityRefresh;
     TabControl? securityTabs;
     JsonElement securitySnapshot;
     readonly HashSet<int> renderedSecurityTabs = new();
 
     static string Text(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
     static IEnumerable<JsonElement> Entries(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Array ? v.EnumerateArray().ToArray() : Array.Empty<JsonElement>();
+
+    void SyncSecurityFooter()
+    {
+        if (securityTabs == null) return;
+        securityCount.Text = securityTabs.SelectedIndex == GatewayTab ? gatewayFooterText : securityObservationFooter;
+        ToolTip.SetTip(securityCount, securityCount.Text);
+    }
+
     void SendSecurity(object request)
     {
-        if (preview) { securityProblem.Show("Busy", "介面預覽，不會執行系統操作。"); return; }
+        var previewBody = JsonSerializer.SerializeToElement(request);
+        var reqAction = Text(previewBody, "action");
+        if (preview) { if (reqAction != "security-refresh") securityProblem.Show("Busy", "介面預覽，不會執行系統操作。"); return; }
         if (securityBusy) return;
-        if(securityWindow==null)return;
-        securityBusy = true;
-        securityRefresh.IsEnabled=false;
         var body=JsonSerializer.SerializeToElement(request).EnumerateObject().ToDictionary(p=>p.Name,p=>(object?)p.Value.Clone());
-        securityPendingID=Guid.NewGuid().ToString("N");securityPendingAction=((JsonElement)body["action"]!).GetString()??"";
+        var action=((JsonElement)body["action"]!).GetString()??"";
+        if (securityWindow == null && action != "security-refresh") return;
+        securityBusy = true;
+        if (securityRefresh != null) securityRefresh.IsEnabled = false;
+        securityPendingID=Guid.NewGuid().ToString("N");securityPendingAction=action;
         body["request_id"]=securityPendingID;
         securityTimer?.Stop();var id=securityPendingID;var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(60)};securityTimer=timer;
         timer.Tick+=(_,_)=>{timer.Stop();if(securityPendingID==id)FailSecurityRequest("等待 Windows 安全資料回覆逾時。操作結果尚未確認，請重新整理核對。");};timer.Start();
-        securityCount.Text = "正在讀取或更新安全設定…";
+        if (securityWindow != null) securityCount.Text = "正在讀取或更新安全設定…";
         DesktopClient.SendRaw(JsonSerializer.Serialize(body)); 
     }
     // Tab order of the security window: the task manager comes first.
-    internal const int TasksTab = 0, GatewayTab = 1, RulesTab = 2, ConnectionsTab = 3, UsbTab = 4, OpenSSHTab = 5;
+    internal const int TasksTab = 0, GatewayTab = 1, FirewallTab = 2, OpenSSHTab = 3, DiagnosticsTab = 4;
     TaskManagerView? taskManager;
     /// Opens the security window on `tab` (the task manager by default), or brings the open one to that tab.
     void OpenSecurity(int tab = TasksTab)
     {
         if (securityWindow != null) { if (securityTabs != null) securityTabs.SelectedIndex = tab; securityWindow.Activate(); return; }
-        securityBusy = false; securityPendingID=securityPendingAction=""; securitySnapshot = default; renderedSecurityTabs.Clear();
+        securityBusy = false; securityPendingID = securityPendingAction = ""; renderedSecurityTabs.Clear();
         // Closed window children retain logical parents. Recreate the controls
         // instead of attaching the same instances to a second window.
-        firewallRows = new() { Spacing = 12 }; connectionRows = new() { Spacing = 12 }; usbRows = new() { Spacing = 12 };
-        securityMode = Hint("USB 網關 · 應用程式授權");
+        firewallRows = new() { Spacing = 10 }; connectionRows = new() { Spacing = 10 }; usbRows = new() { Spacing = 10 };
         securityProblem = new();
         securityCount = Label("正在讀取 USB 授權…", Scale.Caption, key: "Subtle");
         discardPendingButton = Action("移除未完成規則", () => ConfirmSecurity("移除未完成規則", "將移除這項未完成操作所屬的 USB Link 規則。原有應用程式規則也可能一併移除。", () => SendSecurity(new { action = "firewall-discard-pending" }), "移除"), danger: true);
         discardPendingButton.IsVisible = false;
-        var tasks = taskManager = new TaskManagerView(preview);
+        var refresh = securityRefresh = IconButton(Icons.Retry, "重新整理目前分頁", RefreshSecuritySection);
+        var proxy = VPNControlBar();
+        var tasks = taskManager = new TaskManagerView(preview, vpnDraft, SetVPNRule, RefreshSecuritySection, VPNProgramActions());
+        var programs = Rows("Auto,*", proxy, tasks.View);
+
+        // Windows Firewall summary banner + rules scroll list
+        fwAllowPill = new StatusPill("允許 0", Scale.Caption); fwAllowPill.Set("Ok");
+        fwBlockPill = new StatusPill("阻止 0", Scale.Caption); fwBlockPill.Set("Idle");
+        fwWarnPill = new StatusPill("異常 0", Scale.Caption) { IsVisible = false };
+        var fwBanner = Card(Columns("Auto,*,Auto",
+            IconTile.Solid(Icons.Shield, "TileOrange", 36),
+            WithMargin(Column(4,
+                Row(8, Label("Windows 防火牆應用程式規則", Scale.Section, FontWeight.SemiBold), fwAllowPill, fwBlockPill, fwWarnPill),
+                Hint("規則立即寫入 Windows 防火牆；既有系統規則仍共同生效，阻止規則優先於允許規則。")), new Thickness(12, 0)),
+            Action("新增規則", PickFirewallProgram, Icons.Plus, primary: true)), new Thickness(16, 12));
+        fwBanner.Margin = new Thickness(0, 6, 0, 12);
+        var firewall = Rows("Auto,*", fwBanner, new ScrollViewer { Content = firewallRows, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+
+        // Diagnostics overview + quick scope filter + USB & TCP lists
+        diagUsbPill = new StatusPill("USB 裝置 0", Scale.Caption); diagUsbPill.Set("Accent");
+        diagTcpPill = new StatusPill("TCP 連線 0", Scale.Caption); diagTcpPill.Set("Ok");
+        var scopeButtons = new List<(int Scope, Button Btn, TextBlock Lbl)>();
+        var scopeTrack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        void SetDiagScope(int s)
+        {
+            if (diagUsbSection != null) diagUsbSection.IsVisible = s != 2;
+            if (diagTcpSection != null) diagTcpSection.IsVisible = s != 1;
+            if (diagDivider != null) diagDivider.IsVisible = s == 0;
+            foreach (var (sc, b, l) in scopeButtons)
+            {
+                var on = sc == s;
+                b.Res(Button.BackgroundProperty, on ? "PrimaryFill" : "Transparent");
+                l.Res(TextBlock.ForegroundProperty, on ? "PrimaryInk" : "Muted");
+                l.FontWeight = on ? FontWeight.SemiBold : FontWeight.Medium;
+            }
+        }
+        foreach (var (sc, labelText) in new[] { (0, "全部顯示"), (1, "只看 USB"), (2, "只看 TCP") })
+        {
+            var scVal = sc;
+            var lbl = Label(labelText, Scale.Caption, FontWeight.Medium, "Muted");
+            var btn = new Button
+            {
+                Content = lbl, Height = 24, Padding = new Thickness(10, 0), CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(0), Cursor = new Cursor(StandardCursorType.Hand),
+                VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center
+            }.Res(Button.BackgroundProperty, "Transparent");
+            AutomationProperties.SetName(btn, "診斷範圍：" + labelText);
+            btn.Click += (_, _) => SetDiagScope(scVal);
+            scopeButtons.Add((scVal, btn, lbl));
+            scopeTrack.Children.Add(btn);
+        }
+        var scopeCapsule = new Border
+        {
+            Child = scopeTrack, Padding = new Thickness(2), CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center
+        }.Res(Border.BackgroundProperty, "Field").Res(Border.BorderBrushProperty, "Stroke");
+
+        var diagHeaderCard = Card(Columns("Auto,*,Auto",
+            IconTile.Solid(Icons.Globe, "TileTeal", 36),
+            WithMargin(Column(4,
+                Row(8, Label("實體 USB 拓撲與活躍 TCP 觀測", Scale.Section, FontWeight.SemiBold), diagUsbPill, diagTcpPill),
+                Hint("整合 Windows 硬體協商速率、隨身碟磁區空間與即時本機 TCP 連線端點。")), new Thickness(12, 0)),
+            scopeCapsule), new Thickness(16, 12));
+
+        diagUsbSection = Column(10,
+            Row(8, Icons.Make(Icons.Usb, 16, "Accent"), Label("USB 裝置", Scale.Title3, FontWeight.SemiBold), Hint("依實體裝置分組，點右側 ⓘ 查看硬體節點與 VID/PID 詳情。", "Muted", Scale.Caption)),
+            usbRows);
+        diagDivider = WithMargin(Rule(), new Thickness(0, 4));
+        diagTcpSection = Column(10,
+            Row(8, Icons.Make(Icons.Globe, 16, "Accent"), Label("目前 TCP 連線", Scale.Title3, FontWeight.SemiBold), Hint("顯示取樣瞬間的活躍 TCP 端點，USB 專線網段自動標示。", "Muted", Scale.Caption)),
+            connectionRows);
+        SetDiagScope(0);
+
+        var diagnosticSections = Column(14, diagHeaderCard, diagUsbSection, diagDivider, diagTcpSection);
+        diagnosticSections.Margin = new Thickness(0, 6, 0, 20);
+        var diagnostics = new ScrollViewer { Content = diagnosticSections, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+
         var tabs = new TabControl { ItemsSource = new[] {
-            new TabItem { Header = "工作管理員", Content = tasks.View },
-            new TabItem { Header = "USB 網關", Content = GatewayPanel() },
-            new TabItem { Header = "全機手動規則", Content = SecurityList("選擇程式設定允許或阻止。Windows 既有規則仍會共同生效，阻止規則優先。", firewallRows, Action("新增規則", PickFirewallProgram, Icons.Plus, primary: true)) },
-            new TabItem { Header = "目前連線", Content = SecurityList("顯示目前 TCP 連線；不包含 UDP 或已被阻止的嘗試，也不能據此判定出站方向。", connectionRows) },
-            new TabItem { Header = "USB 裝置", Content = SecurityList("依實體裝置合併與分組；此頁只顯示資訊，不會停用現有鍵盤或滑鼠。", usbRows, Action("USB Link 連線授權", () => Send("settings"))) },
-            new TabItem { Header = "OpenSSH", Content = OpenSSHPanel() }
+            new TabItem { Header = "程式規則", Content = programs },
+            new TabItem { Header = "USB 直連", Content = GatewayPanel() },
+            new TabItem { Header = "Windows 防火牆", Content = firewall },
+            new TabItem { Header = "OpenSSH", Content = OpenSSHPanel() },
+            new TabItem { Header = "連線診斷", Content = diagnostics }
         }};
         tabs.Resources["TabItemHeaderFontSize"] = Scale.Body;
         securityTabs = tabs;
         tabs.SelectionChanged += (_, e) => {
             if (!ReferenceEquals(e.Source, tabs)) return;
-            var onSSH = tabs.SelectedIndex == OpenSSHTab;
-            securityRefresh.IsVisible = !onSSH;
-            securityMode.Text = onSSH ? "OpenSSH · 服務與授權公鑰" : "USB 網關 · 應用程式授權";
-            if (tabs.SelectedIndex == OpenSSHTab) { SSHRequest("openssh-refresh"); }
-            if (tabs.SelectedIndex > GatewayTab && tabs.SelectedIndex != OpenSSHTab && securitySnapshot.ValueKind == JsonValueKind.Undefined && !securityBusy)
-                SendSecurity(new { action = "security-refresh" });
+            if (tabs.SelectedIndex == GatewayTab ||
+                (tabs.SelectedIndex == OpenSSHTab && !sshBusy && (!sshLoaded || sshSnapshot.ValueKind != JsonValueKind.Object)) ||
+                ((tabs.SelectedIndex == FirewallTab || tabs.SelectedIndex == DiagnosticsTab) && securitySnapshot.ValueKind == JsonValueKind.Undefined))
+                RefreshSecuritySection();
             SyncTaskManager();
             RenderSecurityTab();
+            SyncSecurityFooter();
         };
         foreach (var rows in new[] { firewallRows, connectionRows, usbRows }) rows.Children.Add(EmptyState.Make(Icons.Shield, "正在讀取安全資料…"));
-        var window = securityWindow = NewPage("security", "安全管理", 860, 700);
-        securityRefresh=Action("重新整理", () => { if (tabs.SelectedIndex == TasksTab) tasks.Refresh(); else if (tabs.SelectedIndex == GatewayTab) GatewayRequest(new { action = "gateway-refresh" }); else if (tabs.SelectedIndex == OpenSSHTab) SSHRequest("openssh-refresh"); else SendSecurity(new { action = "security-refresh" }); }, Icons.Retry);
-        window.Content = AppWindow.Page(AppWindow.Hero("OrbSecurity", "安全管理", securityMode, securityRefresh), tabs, securityCount, Column(8, securityProblem, discardPendingButton));
-        window.KeyDown += (_, e) => { if (tabs.SelectedIndex == TasksTab && tasks.HandleKey(e)) e.Handled = true; };
-        window.Closed += (_, _) => { taskManager?.Dispose(); taskManager = null; securityTimer?.Stop();securityPendingID=securityPendingAction="";CloseGatewayPanel();CloseOpenSSH();window.Content = null; securityWindow = null; securityTabs = null; securitySnapshot = default; renderedSecurityTabs.Clear(); securityBusy = false; };
+        var window = securityWindow = NewPage("security", "安全管理", 860, 800, keepAlive: true);
+        window.Content = AppWindow.Page(
+            AppWindow.Header("安全管理", (TextBlock?)null, refresh),
+            tabs,
+            securityCount,
+            Column(8, securityProblem, discardPendingButton));
+        window.KeyDown += (_, e) => {
+            if (e.KeyModifiers == KeyModifiers.Alt)
+            {
+                var altIdx = e.Key switch { Key.D1 => 0, Key.D2 => 1, Key.D3 => 2, Key.D4 => 3, Key.D5 => 4, _ => -1 };
+                if (altIdx >= 0) { tabs.SelectedIndex = altIdx; e.Handled = true; return; }
+            }
+            if (tabs.SelectedIndex == TasksTab && tasks.HandleKey(e)) e.Handled = true;
+        };
+        window.Closed += (_, _) => {
+            taskManager?.Dispose(); taskManager = null;
+            securityTimer?.Stop(); securityPendingID = securityPendingAction = "";
+            fwAllowPill = fwBlockPill = fwWarnPill = diagUsbPill = diagTcpPill = null;
+            diagUsbSection = diagTcpSection = diagDivider = null;
+            CloseGatewayPanel(); CloseOpenSSH(); CloseVPNPanel();
+            window.Content = null; securityWindow = null; securityTabs = null; securitySnapshot = default; renderedSecurityTabs.Clear(); securityBusy = false;
+        };
         window.Show(this);
-        GatewayRequest(new {action="gateway-refresh"});
-        tabs.SelectedIndex = tab; SyncTaskManager();
+        tabs.SelectedIndex = tab; SyncTaskManager(); if (securitySnapshot.ValueKind == JsonValueKind.Object) RenderSecurityTab(); SyncSecurityFooter(); if (!vpnLoaded) RequestVPN("vpn-refresh");
     }
     /// The task manager samples only while its tab is selected; the footer line belongs to the other tabs.
     void SyncTaskManager()
     {
         if (securityTabs == null || taskManager == null) return;
-        var onTasks = securityTabs.SelectedIndex == TasksTab;
+        var onTasks = securityWindow is { IsVisible: true } && securityTabs.SelectedIndex == TasksTab;
+        if (securityRefresh != null)
+            securityRefresh.IsVisible = !onTasks && securityTabs.SelectedIndex != OpenSSHTab;
         securityCount.IsVisible = !onTasks && securityTabs.SelectedIndex != OpenSSHTab;
         if (onTasks && IsVisible && WindowState != WindowState.Minimized) taskManager.Activate(); else taskManager.Deactivate();
     }
-    Control SecurityList(string hint, StackPanel items, Control? extra = null)
+    void RefreshSecuritySection()
     {
-        var head = Columns("*,Auto", Hint(hint), extra ?? Gap()); head.ColumnSpacing = 16; head.Margin = new Thickness(0, 12, 0, 12);
-        return Rows("Auto,*", head, new ScrollViewer { Content = items, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled });
+        switch (securityTabs?.SelectedIndex)
+        {
+            case GatewayTab:
+                GatewayRequest(new { action = "gateway-refresh" });
+                break;
+            case TasksTab:
+                taskManager?.Refresh(); RequestVPN("vpn-refresh");
+                break;
+            case FirewallTab:
+            case DiagnosticsTab:
+                SendSecurity(new { action = "security-refresh" });
+                break;
+            case OpenSSHTab:
+                SSHRequest("openssh-refresh");
+                break;
+        }
     }
+
     void ConfirmSecurity(string title, string message, Action yes, string confirm = "確認")
     {
         if (securityWindow == null || securityBusy) return;
@@ -257,7 +398,7 @@ public sealed partial class Dashboard
     }
     void EditFirewall(string path)
     {
-        if (securityWindow == null || securityBusy) return;
+        if (securityWindow is not { } page || securityBusy) return;
         var direction = new ComboBox { ItemsSource = new[] { "出站連線", "入站連線" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
         var protocol = new ComboBox { ItemsSource = new[] { "所有協定", "TCP", "UDP" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
         var remote = new TextBox { Text = "any", Watermark = "any、IP 位址或網段" };
@@ -278,79 +419,230 @@ public sealed partial class Dashboard
         dialog = AppWindow.Dialog("新增應用程式規則", 560, Column(16, Label("新增應用程式規則", Scale.Title + 2, FontWeight.SemiBold), Hint(path, "Ink"),
             pair, Field("遠端位址", remote), Field("連接埠（出站：遠端；入站：本機）", port),
             Hint("規則會立即寫入 Windows 防火牆。程式檔案將核對雜湊；這不是數位簽章驗證。"), problem, buttons));
-        _ = dialog.ShowDialog(securityWindow);
+        _ = dialog.ShowDialog(page.Owner);
     }
     void UpdateSecurity(JsonElement d)
     {
-        if (securityWindow == null) return;
         var id=Text(d,"request_id");
         if(id!=""&&(id!=securityPendingID||Text(d,"action")!=securityPendingAction)||id==""&&!preview)return;
-        securityTimer?.Stop();securityPendingID=securityPendingAction="";securityBusy=false;securityRefresh.IsEnabled=true;
+        securityTimer?.Stop();securityPendingID=securityPendingAction="";securityBusy=false;if(securityRefresh!=null)securityRefresh.IsEnabled=true;
         if(id!="")ShareRequest(new{action="ui-result-ack",id,decision="security"});
         if(!d.TryGetProperty("rules",out _)||!d.TryGetProperty("connections",out _)||!d.TryGetProperty("usb_devices",out _)){
             FailSecurityRequest(Text(d,"problem") is {Length:>0} error?error:"Windows 安全資料回覆不完整。");
             if(Program.SecurityWireSmoke)ContinueSecurityWireSmoke();return;
         }
+        var devices = Entries(d, "usb_devices").ToArray();
+        RenderOverviewUSBDevices(devices);
         securitySnapshot = d.Clone(); renderedSecurityTabs.Clear();
-        securityMode.Text = Text(d, "mode");
+        if (securityWindow == null) return;
         if (Text(d, "problem") is { Length: > 0 } issue) securityProblem.Show("Warn", issue); else securityProblem.Hide();
         var rules = Entries(d, "rules").ToArray();
         var connections = Entries(d, "connections").ToArray();
-        var devices = Entries(d, "usb_devices").ToArray();
         if (discardPendingButton != null) discardPendingButton.IsVisible = rules.Any(e => Text(e, "state") == "pending");
+
+        var allowRules = rules.Count(r => Text(r, "action") == "allow");
+        var blockRules = rules.Length - allowRules;
+        var issueRules = rules.Count(r => Text(r, "state") != "applied");
+        fwAllowPill?.Set(allowRules > 0 ? "Ok" : "Idle", $"允許 {allowRules}");
+        fwBlockPill?.Set(blockRules > 0 ? "Error" : "Idle", $"阻止 {blockRules}");
+        if (fwWarnPill != null) { fwWarnPill.IsVisible = issueRules > 0; fwWarnPill.Set("Warn", $"待核對 {issueRules}"); }
+        diagUsbPill?.Set("Accent", $"USB 裝置 {devices.Length}");
+        diagTcpPill?.Set(connections.Length > 0 ? "Ok" : "Idle", $"TCP 連線 {connections.Length}");
+
         int Total(string key,int fallback)=>d.TryGetProperty(key,out var n)&&n.TryGetInt32(out var count)?count:fallback;
-        securityCount.Text = $"規則 {rules.Length}/{Total("rules_total",rules.Length)} · TCP {connections.Length}/{Total("connections_total",connections.Length)} · USB 裝置 {devices.Length}/{Total("usb_devices_total",devices.Length)} · {DateTime.Now:HH:mm:ss}";
-        if(d.TryGetProperty("truncated",out var limited)&&limited.ValueKind==JsonValueKind.True)securityCount.Text+=" · 顯示部分觀測資料";
-        ToolTip.SetTip(securityCount,securityCount.Text);
+        securityObservationFooter = $"規則 {rules.Length}/{Total("rules_total",rules.Length)} · TCP {connections.Length}/{Total("connections_total",connections.Length)} · USB 裝置 {devices.Length}/{Total("usb_devices_total",devices.Length)} · {DateTime.Now:HH:mm:ss}";
+        if(d.TryGetProperty("truncated",out var limited)&&limited.ValueKind==JsonValueKind.True)securityObservationFooter+=" · 顯示部分觀測資料";
+        SyncSecurityFooter();
         RenderSecurityTab();
         if(Program.SecurityWireSmoke)ContinueSecurityWireSmoke();
     }
+    void RenderOverviewUSBDevices(JsonElement[] devices)
+    {
+        overviewUsbCount.Text = devices.Length > 0 ? $"USB 裝置（{devices.Length}）" : "USB 裝置";
+        overviewUsbRows.Children.Clear();
+        foreach (var device in devices.OrderBy(USBGroup).ThenBy(d => Text(d, "name"), StringComparer.CurrentCultureIgnoreCase))
+        {
+            var name = Text(device, "name");
+            if (name.Length == 0) name = "未命名 USB 裝置";
+            var kind = USBDisplayKind(device);
+            var usb = device.TryGetProperty("usb", out var connection) ? connection : default;
+            var speed = USBText(usb, "speed");
+            var glyph = Icons.Fixed(USBDeviceIcon(device), 16, "Muted");
+            glyph.VerticalAlignment = VerticalAlignment.Center;
+            var nameLabel = Label(name, Scale.Secondary, FontWeight.Medium);
+            nameLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+            nameLabel.VerticalAlignment = VerticalAlignment.Center;
+            var speedLabel = Hint(speed, "Muted", Scale.Caption);
+            speedLabel.IsVisible = speed.Length > 0;
+            speedLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+            speedLabel.MaxWidth = 180;
+            speedLabel.VerticalAlignment = VerticalAlignment.Center;
+            var row = Columns("Auto,*,Auto", glyph, nameLabel, speedLabel);
+            row.ColumnSpacing = 8;
+            ToolTip.SetTip(row, speed.Length > 0 ? $"{name}\n{kind} · {speed}" : $"{name}\n{kind}");
+            overviewUsbRows.Children.Add(row);
+        }
+        if (overviewUsbRows.Children.Count == 0)
+            overviewUsbRows.Children.Add(Hint(securityBusy && securitySnapshot.ValueKind != JsonValueKind.Object ? "正在掃描 USB 裝置…" : "尚未偵測到 USB 裝置", "Muted", Scale.Caption));
+    }
     void FailSecurityRequest(string problem){
-        securityTimer?.Stop();securityPendingID=securityPendingAction="";securityBusy=false;securityRefresh.IsEnabled=true;
-        securityProblem.Show("Warn",problem);securityCount.Text="安全資料尚未確認 · 可重新整理核對";
+        securityTimer?.Stop();securityPendingID=securityPendingAction="";securityBusy=false;
+        if(securityWindow==null)return;
+        if(securityRefresh!=null)securityRefresh.IsEnabled=true;
+        securityProblem.Show("Warn",problem);
+        securityObservationFooter="安全資料尚未確認 · 可重新整理核對";
+        SyncSecurityFooter();
         if(securitySnapshot.ValueKind!=JsonValueKind.Object)foreach(var rows in new[]{firewallRows,connectionRows,usbRows}){rows.Children.Clear();rows.Children.Add(EmptyState.Make(Icons.Warning,"未取得 Windows 安全資料","請按右上角的「重新整理」重試。"));}
     }
     void RenderSecurityTab()
     {
         var selected = securityTabs?.SelectedIndex ?? GatewayTab;
-        if (selected <= GatewayTab || securitySnapshot.ValueKind != JsonValueKind.Object || !renderedSecurityTabs.Add(selected)) return;
+        var rulesVisible = selected == FirewallTab;
+        var diagnosticsVisible = selected == DiagnosticsTab;
+        if ((!rulesVisible && !diagnosticsVisible) || securitySnapshot.ValueKind != JsonValueKind.Object || !renderedSecurityTabs.Add(selected)) return;
         var rules = Entries(securitySnapshot, "rules").ToArray();
         var connections = Entries(securitySnapshot, "connections").ToArray();
         var devices = Entries(securitySnapshot, "usb_devices").ToArray();
-        if (selected == RulesTab) firewallRows.Children.Clear();
-        if (selected == ConnectionsTab) connectionRows.Children.Clear();
-        if (selected == UsbTab) usbRows.Children.Clear();
-        if (selected == RulesTab) foreach (var r in rules) firewallRows.Children.Add(FirewallRuleCard(r));
-        if (selected == ConnectionsTab)
-        foreach (var c in connections.Take(200)) {
-            var path = Text(c, "path"); var name = path.Length == 0 ? "無法讀取程式路徑" : System.IO.Path.GetFileName(path);
-            var pid = c.TryGetProperty("pid", out var p) ? p.ToString() : "?";
-            var rule = Action("設定程式規則", () => EditFirewall(path)); rule.IsEnabled = path.Length != 0;
-            connectionRows.Children.Add(ListItem.Make(name + " · PID " + pid, path, rule, body: Label(Text(c, "local") + " → " + Text(c, "remote"), Scale.Secondary)));
+
+        var allowRules = rules.Count(r => Text(r, "action") == "allow");
+        var blockRules = rules.Length - allowRules;
+        var issueRules = rules.Count(r => Text(r, "state") != "applied");
+        fwAllowPill?.Set(allowRules > 0 ? "Ok" : "Idle", $"允許 {allowRules}");
+        fwBlockPill?.Set(blockRules > 0 ? "Error" : "Idle", $"阻止 {blockRules}");
+        if (fwWarnPill != null) { fwWarnPill.IsVisible = issueRules > 0; fwWarnPill.Set("Warn", $"待核對 {issueRules}"); }
+        diagUsbPill?.Set("Accent", $"USB 裝置 {devices.Length}");
+        diagTcpPill?.Set(connections.Length > 0 ? "Ok" : "Idle", $"TCP 連線 {connections.Length}");
+
+        if (rulesVisible) firewallRows.Children.Clear();
+        if (diagnosticsVisible) connectionRows.Children.Clear();
+        if (diagnosticsVisible) usbRows.Children.Clear();
+        if (rulesVisible) foreach (var r in rules) firewallRows.Children.Add(FirewallRuleCard(r));
+        if (diagnosticsVisible)
+        {
+            foreach (var c in connections.Take(200))
+                connectionRows.Children.Add(BuildTcpConnectionCard(c));
         }
-        if (selected == UsbTab) RenderUSBDevices(devices);
-        if (selected == RulesTab && rules.Length == 0) firewallRows.Children.Add(securitySnapshot.TryGetProperty("rules_unavailable",out var unavailable)&&unavailable.ValueKind==JsonValueKind.True
+        if (diagnosticsVisible) RenderUSBDevices(devices);
+        if (rulesVisible && rules.Length == 0) firewallRows.Children.Add(securitySnapshot.TryGetProperty("rules_unavailable",out var unavailable)&&unavailable.ValueKind==JsonValueKind.True
             ? EmptyState.Make(Icons.Warning, "未取得完整規則列表", "請查看上方的讀取錯誤，再按「重新整理」。")
             : EmptyState.Make(Icons.Shield, "尚無應用程式規則", "按「新增規則」選擇程式後，將由 Windows 防火牆執行。"));
-        if (selected == ConnectionsTab && connections.Length == 0) connectionRows.Children.Add(EmptyState.Make(Icons.Globe, "目前沒有 TCP 連線", "若上方出現讀取錯誤，請先處理後再重新整理。"));
-        if (selected == UsbTab && devices.Length == 0) usbRows.Children.Add(EmptyState.Make(Icons.Usb, "目前沒有 USB 裝置", "若上方出現讀取錯誤，請先處理後再重新整理。"));
+        if (diagnosticsVisible && connections.Length == 0) connectionRows.Children.Add(EmptyState.Make(Icons.Globe, "目前沒有 TCP 連線", "若上方出現讀取錯誤，請先處理後再重新整理。"));
+        if (diagnosticsVisible && devices.Length == 0) usbRows.Children.Add(EmptyState.Make(Icons.Usb, "目前沒有 USB 裝置", "若上方出現讀取錯誤，請先處理後再重新整理。"));
     }
+
+    Border BuildTcpConnectionCard(JsonElement c)
+    {
+        var path = Text(c, "path");
+        var name = path.Length == 0 ? "無法讀取程式路徑" : TaskManagerView.VPNFileName(path);
+        var pid = c.TryGetProperty("pid", out var p) ? p.ToString() : "?";
+        var local = Text(c, "local");
+        var remote = Text(c, "remote");
+        var isUsbSubnet = local.StartsWith("10.6.9.", StringComparison.Ordinal) || local.StartsWith("10.6.10.", StringComparison.Ordinal) ||
+                          remote.StartsWith("10.6.9.", StringComparison.Ordinal) || remote.StartsWith("10.6.10.", StringComparison.Ordinal);
+
+        var pidPill = new Border
+        {
+            CornerRadius = new CornerRadius(99), Padding = new Thickness(7, 1.5),
+            Child = Label("PID " + pid, Scale.Footnote, FontWeight.SemiBold, "Muted")
+        }.Res(Border.BackgroundProperty, "IdleSoft");
+
+        var titleRow = Row(8, Label(name, Scale.Body, FontWeight.SemiBold), pidPill);
+        if (isUsbSubnet)
+        {
+            titleRow.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(99), Padding = new Thickness(7, 1.5),
+                Child = Label("USB 網段關聯", Scale.Footnote, FontWeight.SemiBold, "Accent")
+            }.Res(Border.BackgroundProperty, "AccentSoft"));
+        }
+
+        var localMono = Label(local, Scale.Secondary, FontWeight.Medium);
+        localMono.FontFamily = new FontFamily(Palette.MonoStack);
+        var remoteMono = Label(remote, Scale.Secondary, FontWeight.SemiBold, "Ink");
+        remoteMono.FontFamily = new FontFamily(Palette.MonoStack);
+        var endpointBar = SubCard(Row(8,
+            Label("本機", Scale.Caption, key: "Subtle"), localMono,
+            Icons.Make(Icons.ArrowRight, 13, "Accent"),
+            Label("遠端", Scale.Caption, key: "Subtle"), remoteMono), new Thickness(10, 6));
+
+        var copyConn = IconButton(Icons.Copy, "複製連線資訊", () => Copy($"{name} (PID {pid}) {local} -> {remote}", "TCP 連線資訊"));
+        copyConn.Width = copyConn.Height = 28;
+
+        var iconFrame = new Border
+        {
+            Width = 34, Height = 34, CornerRadius = new CornerRadius(9),
+            Child = path.Length > 0
+                ? new ProgramIconView(path) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+                : Icons.Make(Icons.Globe, 18, "Accent")
+        }.Res(Border.BackgroundProperty, "AccentSoft");
+
+        var head = Columns("Auto,*,Auto",
+            iconFrame,
+            WithMargin(Column(2, titleRow, Hint(path.Length > 0 ? path : "系統或受保護進程", "Muted", Scale.Caption)), new Thickness(12, 0)),
+            copyConn);
+        foreach (var ch in head.Children) ch.VerticalAlignment = VerticalAlignment.Center;
+
+        return Card(Column(8, head, endpointBar), new Thickness(16, 10));
+    }
+
+    static Border MetaChip(string text, bool mono = false)
+    {
+        var lbl = Label(text, Scale.Caption, FontWeight.SemiBold, "Ink");
+        if (mono) lbl.FontFamily = new FontFamily(Palette.MonoStack);
+        return new Border
+        {
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 2.5), BorderThickness = new Thickness(1),
+            Child = lbl
+        }.Res(Border.BackgroundProperty, "Field").Res(Border.BorderBrushProperty, "Stroke");
+    }
+
     Border FirewallRuleCard(JsonElement r)
     {
         var path = Text(r.GetProperty("application"), "path"); var id = Text(r, "id"); var decision = Text(r, "action");
         var direction = Text(r, "direction"); var protocol = Text(r, "protocol"); var remote = Text(r, "remote"); var port = r.GetProperty("port").GetUInt16();
         var allow = decision == "allow";
         void Set(string value) => ConfirmSecurity("變更規則", $"{path}\n\n將此規則改為{(value == "allow" ? "允許" : "阻止")}。", () => SendSecurity(new { action = "firewall-upsert", id, decision = value, direction, protocol, remote, port }), "更改");
-        var state = new StatusPill(Text(r, "state") == "applied" ? "已核對" : Text(r, "state") == "error" ? "核對未通過" : "操作未完成", Scale.Caption);
+        var state = new StatusPill(Text(r, "state") == "applied" ? "已核對生效" : Text(r, "state") == "error" ? "核對未通過" : "操作未完成", Scale.Caption);
         state.Set(Text(r, "state") == "applied" ? "Ok" : Text(r, "state") == "error" ? "Error" : "Warn");
         var decisionPill = new StatusPill(allow ? "允許" : "阻止", Scale.Caption); decisionPill.Set(allow ? "Ok" : "Error");
-        var trailing = Row(8, decisionPill, state);
-        var detail = $"{(direction == "outbound" ? "出站" : "入站")} · {protocol.ToUpperInvariant()} · {remote} · {(port == 0 ? "所有連接埠" : port.ToString())}";
-        var body = new List<Control> { Label(detail, Scale.Secondary) };
+
+        var copyBtn = IconButton(Icons.Copy, "複製程式路徑", () => Copy(path, "程式路徑"));
+        copyBtn.Width = copyBtn.Height = 28;
+        var trailing = Row(6, decisionPill, state, copyBtn);
+
+        var chips = new WrapPanel { ItemSpacing = 6, LineSpacing = 6 };
+        chips.Children.Add(MetaChip(direction == "outbound" ? "↗ 出站連線" : "↙ 入站連線"));
+        chips.Children.Add(MetaChip("協定 " + protocol.ToUpperInvariant(), mono: true));
+        chips.Children.Add(MetaChip("遠端 " + remote, mono: true));
+        chips.Children.Add(MetaChip(port == 0 ? "所有連接埠" : $"連接埠 {port}", mono: port != 0));
+
+        var actions = Row(8,
+            Action(allow ? "改為阻止" : "改為允許", () => Set(allow ? "block" : "allow")),
+            Action("移除規則", () => ConfirmSecurity("移除規則", path + "\n\n移除後，程式將依 Windows 其他規則與預設設定聯網。", () => SendSecurity(new { action = "firewall-delete", id }), "移除"), danger: true));
+
+        var specRow = Columns("*,Auto", chips, actions);
+        specRow.ColumnSpacing = 12;
+        foreach (var c in specRow.Children) c.VerticalAlignment = VerticalAlignment.Center;
+
+        var body = new List<Control>();
         if (Text(r, "error") is { Length: > 0 } error) { var note = new Notice(); note.Show("Warn", error); body.Add(note); }
-        body.Add(Row(8, Action(allow ? "改為阻止" : "改為允許", () => Set(allow ? "block" : "allow")),
-            Action("移除規則", () => ConfirmSecurity("移除規則", path + "\n\n移除後，程式將依 Windows 其他規則與預設設定聯網。", () => SendSecurity(new { action = "firewall-delete", id }), "移除"), danger: true)));
-        return ListItem.Make(System.IO.Path.GetFileName(path), path, trailing, body: body.ToArray());
+        body.Add(specRow);
+
+        var iconFrame = new Border
+        {
+            Width = 34, Height = 34, CornerRadius = new CornerRadius(9),
+            Child = new ProgramIconView(path) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        }.Res(Border.BackgroundProperty, allow ? "OkSoft" : "ErrorSoft");
+
+        var head = Columns("Auto,*,Auto",
+            iconFrame,
+            WithMargin(Column(2, Label(TaskManagerView.VPNFileName(path), Scale.Body, FontWeight.SemiBold), Hint(path, "Muted", Scale.Caption)), new Thickness(12, 0)),
+            trailing);
+        foreach (var c in head.Children) c.VerticalAlignment = VerticalAlignment.Center;
+
+        var content = Column(10, head);
+        foreach (var b in body) content.Children.Add(b);
+        return Card(content, new Thickness(16, 12));
     }
     static string USBKind(string value) => value switch { "keyboard" => "鍵盤", "mouse" => "滑鼠", "hid" => "HID 輸入裝置", "network" => "網路介面", "storage" => "儲存裝置", "hub" => "集線器", "audio" => "音訊", "camera" => "攝影機", "imaging" => "影像裝置", "media" => "媒體裝置", "composite" => "複合裝置", _ => "類型未知" };
 }

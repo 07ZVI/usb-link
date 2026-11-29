@@ -77,16 +77,15 @@ internal sealed class ProcessIoMonitor : IDisposable
             }
             owned=new TraceEventSession("USBLink.ProcessRates."+Environment.ProcessId+"."+Guid.NewGuid().ToString("N"),
                 TraceEventSessionOptions.Create|TraceEventSessionOptions.NoRestartOnCreate) { StopOnDispose=true,BufferSizeMB=16 };
-            ETWTraceEventSource source;
             lock(gate) {
                 if(disposed)return;
-                // Enabling can create a session before throwing. Keep its owner
-                // visible until native cleanup finishes, including failed starts.
+                // Assign before native calls so Dispose can stop it without holding gate across ETW setup.
                 session=owned;
-                owned.EnableKernelProvider(KernelTraceEventParser.Keywords.DiskIO|KernelTraceEventParser.Keywords.DiskIOInit|
-                    KernelTraceEventParser.Keywords.NetworkTCPIP|KernelTraceEventParser.Keywords.Process|KernelTraceEventParser.Keywords.Thread);
-                source=owned.Source;
             }
+            owned.EnableKernelProvider(KernelTraceEventParser.Keywords.DiskIO|KernelTraceEventParser.Keywords.DiskIOInit|
+                KernelTraceEventParser.Keywords.NetworkTCPIP|KernelTraceEventParser.Keywords.Process|KernelTraceEventParser.Keywords.Thread);
+            var source=owned.Source;
+            lock(gate) { if(disposed)return; }
             using var sourceLifetime=source;
             // Only retain thread-to-process state. Default tracking also caches
             // file/object names and disk histories that this panel does not need.
@@ -119,16 +118,31 @@ internal sealed class ProcessIoMonitor : IDisposable
     }
 
     internal RunningProgram[] Sample(IEnumerable<RunningProgram> rows) {
-        bool active;bool lost=false;
+        bool active;
+        TraceEventSession? current;
+        long prevLost;
         lock(gate) {
             active=ready;
-            if(active&&session!=null) {
-                try {
-                    var count=session.EventsLost;
-                    lost=count!=lastLost;lastLost=count;
-                    if(!lost)status="磁碟：實際磁碟讀取；網路：TCP / UDP 收發合計（含本機通訊）。每 3 秒區間平均，事件遞送可能稍有延遲；快取命中不算磁碟讀取。";
-                    if(lost)status="速率事件有遺失，本次區間顯示 —；下個完整區間重新計算。";
-                } catch { active=false;status="無法確認速率採集狀態，本次顯示 —。"; }
+            current=session;
+            prevLost=lastLost;
+        }
+        bool lost=false;
+        if(active&&current!=null) {
+            long count=0;
+            bool failed=false;
+            try { count=current.EventsLost; } catch { failed=true; }
+            lock(gate) {
+                if(!disposed&&session==current&&ready) {
+                    if(failed) { active=false; status="無法確認速率採集狀態，本次顯示 —。"; }
+                    else {
+                        lost=count!=prevLost; lastLost=count;
+                        status=lost
+                            ? "速率事件有遺失，本次區間顯示 —；下個完整區間重新計算。"
+                            : "磁碟：實際磁碟讀取；網路：TCP / UDP 收發合計（含本機通訊）。每 3 秒區間平均，事件遞送可能稍有延遲；快取命中不算磁碟讀取。";
+                    }
+                } else {
+                    active=false;
+                }
             }
         }
         return ledger.Sample(rows,Stopwatch.GetTimestamp(),active,lost);

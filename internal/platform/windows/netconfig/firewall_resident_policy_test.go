@@ -86,6 +86,12 @@ func TestResidentScopesFixedAndBounded(t *testing.T) {
 func TestResidentLedgerStrictAndUpgradeOldScope(t *testing.T) {
 	old, _ := residentSpecs("host", usbaddress.HostGUID, "USB Link Host", `C:\old\USB-Link.exe`)
 	next, _ := residentSpecs("host", usbaddress.HostGUID, "USB Link Host", `C:\new\USB-Link.exe`)
+	for i := range old {
+		old[i] = residentLegacySMBSpec(old[i])
+	}
+	if old[1].Service != "LanmanServer" || next[1].Service != "Any" || old[1].Program != next[1].Program || old[1].Remote != next[1].Remote || old[1].Ports != next[1].Ports {
+		t.Fatal("SMB migration changed more than the service condition")
+	}
 	v := residentLedger{Version: 1, Role: "host", GUID: usbaddress.HostGUID, Phase: "prepared", ID: strings.Repeat("a", 24), Specs: next, Previous: old}
 	for _, s := range old {
 		v.Before = append(v.Before, residentRuleObservation{Present: true, Constraints: expectedFirewallConstraints(s, 1)})
@@ -134,6 +140,9 @@ func TestResidentScriptExactGuardAndNoNativeMutation(t *testing.T) {
 func TestResidentLegacyAdoptionRequiresCompleteOldScopeAndSource(t *testing.T) {
 	old, _ := residentSpecs("host", usbaddress.HostGUID, "USB Link Host", `C:\old\USB-Link.exe`)
 	next, _ := residentSpecs("host", usbaddress.HostGUID, "USB Link Host", `C:\new\USB-Link.exe`)
+	for i := range old {
+		old[i] = residentLegacySMBSpec(old[i])
+	}
 	obs := []residentRuleObservation{}
 	for _, s := range old {
 		obs = append(obs, residentRuleObservation{Present: true, Constraints: expectedFirewallConstraints(s, 1)})

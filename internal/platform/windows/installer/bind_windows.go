@@ -38,9 +38,15 @@ func BindGenerated(dir string, n int, parent string, l *log.Logger) error {
 	count := 0
 	for _, node := range nodes {
 		mi, ok := InterfaceNumber(node.ID)
-		if ok && mi == n && strings.EqualFold(node.Parent, parent) {
-			count++
+		if !ok || mi != n {
+			continue
 		}
+		// Windows updates every present match of the hardware ID. Recheck
+		// that no unrelated Mac exposes this interface before the native call.
+		if !strings.EqualFold(node.Parent, parent) {
+			return fmt.Errorf("multiple Mac targets present before binding")
+		}
+		count++
 	}
 	if count != 1 {
 		return fmt.Errorf("selected target disconnected/changed before binding")
@@ -55,7 +61,7 @@ func BindGenerated(dir string, n int, parent string, l *log.Logger) error {
 		return fmt.Errorf("WinUSB binding failed: %w", e)
 	}
 	if reboot != 0 {
-		return fmt.Errorf("Windows requests reboot; stop and inspect logs")
+		return ErrWinUSBRestartRequired
 	}
 	return nil
 }

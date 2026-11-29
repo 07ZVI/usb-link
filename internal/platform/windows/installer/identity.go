@@ -2,12 +2,15 @@ package installer
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
+
+var ErrWinUSBRestartRequired = errors.New("Windows requires a restart to complete WinUSB binding")
 
 // InterfaceNumber accepts exact Apple composite interface IDs only.
 func InterfaceNumber(id string) (int, bool) {

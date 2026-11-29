@@ -71,8 +71,10 @@ public sealed partial class Dashboard
   }
   foreach(var box in new[]{accountOn,accountWrite,guestOn,guestWrite}) box.IsCheckedChanged+=(_,_)=>Changed();
   Changed();
-  var grid=Columns("*,*",Field("專用帳戶",Row(16,accountOn,accountWrite)),Field("訪客",Row(16,guestOn,guestWrite)));grid.ColumnSpacing=16;
-  return Column(12,grid,Columns("*,Auto",state,choices));
+  var accountBox = SubCard(Column(6, Row(6, Icons.Make(Icons.Key, 14, "Accent"), Label("專用帳戶", Scale.Secondary, FontWeight.SemiBold)), Row(14, accountOn, accountWrite)), new Thickness(12, 8));
+  var guestBox = SubCard(Column(6, Row(6, Icons.Make(Icons.Globe, 14, "Muted"), Label("訪客", Scale.Secondary, FontWeight.SemiBold)), Row(14, guestOn, guestWrite)), new Thickness(12, 8));
+  var grid=Columns("*,*",accountBox,guestBox);grid.ColumnSpacing=12;
+  return Column(10,grid,Columns("*,Auto",state,choices));
  }
  void UpdateShareFolders(JsonElement value) {
   if(shareFoldersWindow==null)return;
@@ -107,7 +109,7 @@ public sealed partial class Dashboard
   if(shareAccessDrafts.TryGetValue(id,out var draft)&&
      (external||changed||draft.Path!=path||draft.Account==account&&draft.Guest==guest))shareAccessDrafts.Remove(id);
   var (tone,state)=external?("Idle","由 Windows 管理"):!available?("Warn","目前不可存取"):migrationPending?("Warn","名稱更新待完成"):published?("Ok","已共享"):("Warn","未共享");
-  var trailing=Row(8,new StatusPill(state,Scale.Caption),Action("複製地址",()=>Copy(url,"共享地址")));
+  var trailing=Row(8,new StatusPill(state,Scale.Caption),Action("複製地址",()=>Copy(url,"共享地址"),Icons.Copy));
   ((StatusPill)trailing.Children[0]).Set(tone);
   var cancelSnapshot=Text(folder,"external_id");
   var useSnapshot=changed&&cancelSnapshot!="";

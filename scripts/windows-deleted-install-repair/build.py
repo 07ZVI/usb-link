@@ -28,7 +28,7 @@ if destination.exists() and any(destination.iterdir()):
 destination.mkdir(parents=True, exist_ok=True)
 environment = os.environ.copy()
 environment.update(GOOS='windows', GOARCH='amd64', CGO_ENABLED='0', GOTOOLCHAIN='local')
-go = environment.get('USBLINK_GO', str(root / '.local/tooling/go-1.26.0/go/bin/go'))
+go = environment.get('USBLINK_GO', 'go')
 with tempfile.TemporaryDirectory(prefix='usb-link-deleted-repair-') as tmp:
     overlay = Path(tmp) / 'overlay.json'
     virtual = root / 'internal/app/connectioninstall/deleted_install_private_windows.go'

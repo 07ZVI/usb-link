@@ -27,6 +27,29 @@ func TestInstalledRuntimeCompatibilityWithoutProductReceipt(t *testing.T) {
 	}
 }
 
+func TestPrivateRuntimeRejectsIncompleteReceipt(t *testing.T) {
+	const version = "10.0.12"
+	files := map[string]string{
+		"dotnet.exe":                   "present",
+		"host/fxr/10.0.12/hostfxr.dll": "present",
+		"shared/Microsoft.NETCore.App/10.0.12/hostpolicy.dll":                           "present",
+		"shared/Microsoft.NETCore.App/10.0.12/coreclr.dll":                              "present",
+		"shared/Microsoft.NETCore.App/10.0.12/System.Private.CoreLib.dll":               "present",
+		"shared/Microsoft.NETCore.App/10.0.12/Microsoft.NETCore.App.deps.json":          "present",
+		"shared/Microsoft.NETCore.App/10.0.12/Microsoft.NETCore.App.runtimeconfig.json": "present",
+	}
+	if !hasDotnetRuntimeFiles(version, files) || hasDotnetRuntimeFiles("10.0.13", files) {
+		t.Fatal("private runtime did not require its pinned patch")
+	}
+	for path := range files {
+		files[path] = ""
+		if hasDotnetRuntimeFiles(version, files) {
+			t.Errorf("accepted private runtime without %s", path)
+		}
+		files[path] = "present"
+	}
+}
+
 func TestExternalDLLIdentityDoesNotRequireProductReceipt(t *testing.T) {
 	data := []byte("compatible DLL fixture installed by someone else")
 	h := sha256.Sum256(data)

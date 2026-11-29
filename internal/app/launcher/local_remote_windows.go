@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -75,7 +76,7 @@ func handleLocalRemoteCommand() bool {
 	case connectioninstall.LocalRemoteDispatchArgument:
 		err = connectioninstall.DispatchLocalRemoteInstall(os.Args[2])
 	case connectioninstall.LocalRemoteInstallArgument:
-		err = connectioninstall.RunLocalRemoteInstall(os.Args[2], version, installBundledRelease)
+		err = connectioninstall.RunLocalRemoteInstall(os.Args[2], version, func(ctx context.Context) (string, error) { return installBundledRelease(ctx, false) })
 	}
 	if err != nil {
 		// Helpers execute from App. A blocking dialog would keep that image

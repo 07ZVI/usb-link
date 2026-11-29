@@ -151,16 +151,26 @@ func loadShareCatalog() (*fileshare.Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	user, release, err := shareUser()
-	if err != nil {
-		return nil, err
+	var user func(func() error) error
+	var release func()
+	if ownerSID, bound := BoundCoreOwnerSID(); bound {
+		// The catalog outlives a Windows sign-in. Reacquire the bound owner's
+		// verified token for each filesystem operation.
+		user = func(f func() error) error { return withCoreShareUser(ownerSID, f) }
+	} else {
+		user, release, err = shareUser()
+		if err != nil {
+			return nil, err
+		}
 	}
 	c := fileshare.NewCatalog(user)
 	retained := false
 	defer func() {
 		if !retained {
 			c.Close()
-			release()
+			if release != nil {
+				release()
+			}
 		}
 	}()
 	path := filepath.Join(dir, "shared-folders.json")

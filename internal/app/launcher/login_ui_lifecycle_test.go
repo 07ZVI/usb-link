@@ -6,6 +6,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"suhang/usbnet/internal/contracts/coreipc"
 )
 
 func TestLoginUIRequiresExplicitAdmissionBeforeCreatingWindows(t *testing.T) {
@@ -25,6 +27,56 @@ func TestLoginUIRequiresExplicitAdmissionBeforeCreatingWindows(t *testing.T) {
 		if got, confirmed := loginUIAdmission([]byte(test.data)); got != test.want || confirmed != test.confirmed {
 			t.Fatalf("admission %s: %v confirmed=%v", test.data, got, confirmed)
 		}
+	}
+}
+
+func TestLoginUIRegistrationWaitsForCoreAndRequiresExplicitReply(t *testing.T) {
+	for _, result := range []struct {
+		reply    string
+		admitted bool
+		invalid  bool
+	}{
+		{`{"admitted":true}`, true, false},
+		{`{"admitted":false}`, false, false},
+		{`{}`, false, true},
+	} {
+		calls := 0
+		admitted, err := registerLoginUI(context.Background(), 0, func(context.Context) (json.RawMessage, error) {
+			calls++
+			switch calls {
+			case 1:
+				return nil, &coreipc.CallError{Stage: "connect", Code: "CORE_IPC_PIPE_ABSENT", Win32: 2}
+			case 2:
+				return nil, errors.New("CORE_INITIALIZING")
+			case 3:
+				return nil, &coreipc.CallError{Stage: "ack", Code: "CORE_IPC_ACK_FAILED", Win32: 109}
+			default:
+				return json.RawMessage(result.reply), nil
+			}
+		})
+		if calls != 4 || admitted != result.admitted || (err != nil) != result.invalid {
+			t.Fatalf("reply=%s admitted=%v error=%v calls=%d", result.reply, admitted, err, calls)
+		}
+	}
+}
+
+func TestLoginUIRegistrationPreservesRejectionAndCancellation(t *testing.T) {
+	refused := &coreipc.CallError{Stage: "verify", Code: "CORE_IPC_SERVER_REJECTED", Win32: 109}
+	calls := 0
+	if admitted, err := registerLoginUI(context.Background(), 0, func(context.Context) (json.RawMessage, error) {
+		calls++
+		return nil, refused
+	}); admitted || !errors.Is(err, refused) || calls != 1 {
+		t.Fatalf("server identity rejection retried: admitted=%v, err=%v, calls=%d", admitted, err, calls)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	missing := &coreipc.CallError{Stage: "connect", Code: "CORE_IPC_PIPE_ABSENT", Win32: 2}
+	if admitted, err := registerLoginUI(ctx, time.Hour, func(context.Context) (json.RawMessage, error) {
+		cancel()
+		return nil, missing
+	}); admitted || !errors.Is(err, missing) {
+		t.Fatalf("cancellation lost the original cause: admitted=%v, err=%v", admitted, err)
 	}
 }
 

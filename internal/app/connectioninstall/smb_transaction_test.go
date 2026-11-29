@@ -45,6 +45,35 @@ func TestRetireSMBItemsRetainsReceiptWhenPersistenceFails(t *testing.T) {
 	}
 }
 
+func TestInterruptedSMBDisableRetainsItsDurableIntent(t *testing.T) {
+	initial := nativeSMBConfiguration{Version: 1, Shares: []nativeSMBShare{{ID: "first"}, {ID: "second"}}}
+	var durable nativeSMBConfiguration
+	writeErr := errors.New("disk full")
+	if err := stageNativeSMBDisable(initial, func(nativeSMBConfiguration) error { return writeErr }); !errors.Is(err, writeErr) {
+		t.Fatalf("failed intent write was ignored: %v", err)
+	}
+	if err := stageNativeSMBDisable(initial, func(c nativeSMBConfiguration) error { durable = c; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if initial.DisablePending || !durable.DisablePending || durable.Version != 4 {
+		t.Fatal("stop did not create a separate fail-closed state")
+	}
+	var removed []string
+	err := retireSMBItems(durable.Shares, func(s nativeSMBShare) error {
+		if !durable.DisablePending {
+			t.Fatal("Windows share removed before durable stop intent")
+		}
+		removed = append(removed, s.ID)
+		return nil
+	}, func([]nativeSMBShare) error { return writeErr }, func(nativeSMBShare) error { return nil })
+	if !errors.Is(err, writeErr) || !reflect.DeepEqual(removed, []string{"first", "second"}) || len(durable.Shares) != 2 || !durable.DisablePending {
+		t.Fatalf("partial shutdown lost recovery intent: %v, %v, %+v", err, removed, durable)
+	}
+	if err := stageNativeSMBDisable(durable, func(nativeSMBConfiguration) error { t.Fatal("retry rewrote an existing intent"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSMBIdentityFailureRepublishesOnlyAfterConfirmedRollback(t *testing.T) {
 	changeErr, recoveryErr, resumeErr := errors.New("change"), errors.New("rollback"), errors.New("resume")
 	for _, rollbackOK := range []bool{false, true} {
@@ -147,8 +176,8 @@ func TestNativeNameChecksExternalWindowsSharesAndStopsOnProbeFailure(t *testing.
 		t.Fatal("foreign share names accepted")
 	}
 }
-func TestSMBGrantIdentityComparisonDoesNotHideDifferentGuest(t *testing.T) {
-	if !sameSMBGrants([]string{"user", "guest"}, []string{"guest", "user"}) || sameSMBGrants([]string{"user", "user"}, []string{"user", "guest"}) {
+func TestSMBGrantIdentityComparisonRequiresCurrentAccountAndGuest(t *testing.T) {
+	if !sameSMBGrants([]string{"user", "guest"}, []string{"guest", "user"}) || sameSMBGrants([]string{"user", "user"}, []string{"user", "guest"}) || sameSMBGrants([]string{"prior-user", "guest"}, []string{"user", "guest"}) {
 		t.Fatal("incorrect identity comparison")
 	}
 }

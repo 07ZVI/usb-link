@@ -22,6 +22,7 @@ func TestLocalRemoteTransportRejectsOtherPeersAndCapabilities(t *testing.T) {
 		{"POST", "/v1/prepare", "10.6.9.2:50000", tls.VersionTLS13, true, 200},
 		{"POST", "/v1/apply", "10.6.9.2:50000", tls.VersionTLS13, true, 200},
 		{"POST", "/v1/cancel", "10.6.9.2:50000", tls.VersionTLS13, true, 200},
+		{"POST", "/v1/vpn-test", "10.6.9.2:50000", tls.VersionTLS13, true, 200},
 		{"GET", "/v1/status", "10.6.9.3:50000", tls.VersionTLS13, true, 403},
 		{"GET", "/v1/status", "127.0.0.1:50000", tls.VersionTLS13, true, 403},
 		{"GET", "/v1/status", "10.6.9.2:50000", tls.VersionTLS12, true, 403},

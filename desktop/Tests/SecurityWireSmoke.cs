@@ -7,7 +7,7 @@ namespace Suhang.Desktop;
 public sealed partial class Dashboard
 {
     int securityWireStage;
-    void StartSecurityWireSmoke(){OpenSecurity(ConnectionsTab);}
+    void StartSecurityWireSmoke(){OpenSecurity(DiagnosticsTab);}
     void ContinueSecurityWireSmoke(){
         if(securityBusy||securityPendingID!="")throw new InvalidOperationException("security reply did not settle request");
         if(securityWireStage==0){
@@ -15,7 +15,7 @@ public sealed partial class Dashboard
             securityWireStage=1;SendSecurity(new{action="firewall-delete",id=new string('a',32)});return;
         }
         if(securityWireStage==1){
-            if(!securityProblem.Text!.Contains("SECURITY_OPERATION_BUSY")||connectionRows.Children.Count!=2||!securityRefresh.IsEnabled)throw new InvalidOperationException("busy error did not recover while retaining observations");
+            if(!securityProblem.Text!.Contains("SECURITY_OPERATION_BUSY")||connectionRows.Children.Count!=2||securityRefresh?.IsEnabled!=true)throw new InvalidOperationException("busy error did not recover while retaining observations");
             securityWireStage=2;SendSecurity(new{action="security-refresh"});return;
         }
         if(connectionRows.Children.Count!=2||securityProblem.IsVisible)throw new InvalidOperationException("security refresh did not recover after error");

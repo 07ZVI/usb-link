@@ -36,7 +36,7 @@ func TestVirtualHostMacDoesNotDuplicateWindowsServiceAddress(t *testing.T) {
 	if strings.Count(rule, "New-NetFirewallRule") != 4 || strings.Contains(rule, "-Protocol UDP") || strings.Contains(rule, "-RemoteAddress 'Any'") || !strings.Contains(rule, "USB-Link-Core-Host-iPad-v1") || !strings.Contains(rule, usbaddress.HostGUID) {
 		t.Fatal("host service scope", rule)
 	}
-	for _, scope := range []string{"-Program 'System'", "-Service 'LanmanServer'", "-LocalPort 445", "-RemoteAddress '10.6.9.2'", "-RemoteAddress '10.6.9.3'", "-LocalAddress '10.6.9.1'"} {
+	for _, scope := range []string{"-Program 'System'", "-LocalPort 445", "-RemoteAddress '10.6.9.2'", "-RemoteAddress '10.6.9.3'", "-LocalAddress '10.6.9.1'"} {
 		if !strings.Contains(rule, scope) {
 			t.Fatal("missing native SMB scope", scope)
 		}

@@ -52,3 +52,31 @@ func NativeSMBScopes() ([]struct{ GUID, Peer string }, error) {
 	}
 	return out, nil
 }
+
+// Called with m.mu held. The shared host is never used as the outbound adapter.
+func (m *Manager) attachedMac() (*attachment, error) {
+	return m.attachedVPNPeer(AppNetworkMacIP)
+}
+
+func (m *Manager) attachedVPNPeer(host string) (*attachment, error) {
+	var peer *attachment
+	for _, a := range m.links {
+		if a.peer != host || a.luid == sharedHostLUID.Load() {
+			continue
+		}
+		if peer != nil {
+			if host == ipadProxyHost {
+				return nil, fmt.Errorf("VPN_IPAD_AMBIGUOUS")
+			}
+			return nil, fmt.Errorf("APP_NETWORK_MAC_AMBIGUOUS")
+		}
+		peer = a
+	}
+	if peer == nil {
+		if host == ipadProxyHost {
+			return nil, fmt.Errorf("VPN_IPAD_NOT_ATTACHED")
+		}
+		return nil, fmt.Errorf("APP_NETWORK_MAC_NOT_ATTACHED")
+	}
+	return peer, nil
+}

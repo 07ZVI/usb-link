@@ -8,6 +8,9 @@
   <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   <NuGetAudit>true</NuGetAudit>
  </PropertyGroup>
+ <PropertyGroup Condition="'$(Configuration)' == 'Release' And '$(RuntimeIdentifier)' == 'win-x64'">
+  <PublishReadyToRun>true</PublishReadyToRun>
+ </PropertyGroup>
  <PropertyGroup Condition="'$(USBLinkDesignTools)' == 'true'">
   <DefineConstants>$(DefineConstants);USBLINK_DESIGN_TOOLS</DefineConstants>
  </PropertyGroup>
@@ -16,7 +19,8 @@
  </PropertyGroup>
  <ItemGroup>
   <AvaloniaResource Include="Assets/usb-link.ico" />
-  <AvaloniaResource Include="../design/icons/usb-link-icon-v1.png" Link="Assets/usb-link.png" />
+  <AvaloniaResource Include="../design/icons/usb-link-icon-v2.png" Link="Assets/usb-link.png" />
+  <EmbeddedResource Include="../docs/MAC-SS-FIREWALL.md" LogicalName="MacSSFirewall" />
   <Compile Remove="obj/**/*.cs;bin/**/*.cs" />
   <PackageReference Include="Avalonia.Desktop" Version="11.3.12" />
   <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.12" />

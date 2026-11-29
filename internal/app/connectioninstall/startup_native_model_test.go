@@ -6,6 +6,28 @@ import (
 	"testing"
 )
 
+func TestCurrentStartupTaskPreservesVerifiedRegistration(t *testing.T) {
+	const name = "USB-Link-owner"
+	const executable = `C:\Program Files\USB Link\App\USB-Link.exe`
+	for _, tc := range []struct {
+		name  string
+		tasks []nativeStartupTask
+		keep  bool
+	}{
+		{name: "current", tasks: []nativeStartupTask{{Name: name, Command: executable, Enabled: true}}, keep: true},
+		{name: "disabled", tasks: []nativeStartupTask{{Name: name, Command: executable}}},
+		{name: "moved executable", tasks: []nativeStartupTask{{Name: name, Command: `C:\Old\USB-Link.exe`, Enabled: true}}},
+		{name: "legacy", tasks: []nativeStartupTask{{Name: "Suhang-iPad-USB-owner", Command: executable, Enabled: true}}},
+		{name: "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := currentStartupTask(tc.tasks, name, executable); got != tc.keep {
+				t.Fatalf("keep registered task = %v, want %v", got, tc.keep)
+			}
+		})
+	}
+}
+
 func TestNativeTaskFullScope(t *testing.T) {
 	sid := "S-1-5-21-1-2-3-4"
 	x, _ := TaskXML(`C:\Program Files\USB Link\0.8.98\USB-Link.exe`, sid)

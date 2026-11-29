@@ -18,6 +18,7 @@ import (
 
 type Config struct {
 	Version, Directory, License string
+	InitialOptions              Options
 	Work                        func(context.Context, Options, func(string)) (string, error)
 	Inspect                     func() (string, []byte)
 }
@@ -194,7 +195,7 @@ func Run(parent context.Context, config Config) (string, bool, error) {
 	defer runtime.UnlockOSThread()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	p := &wizard{config: config, ctx: ctx, cancel: cancel, dpi: 96, done: make(chan outcome, 1), inspected: make(chan inspectionResult, 1)}
+	p := &wizard{config: config, model: Model{Options: config.InitialOptions}, ctx: ctx, cancel: cancel, dpi: 96, done: make(chan outcome, 1), inspected: make(chan inspectionResult, 1)}
 	// DPI awareness is local to this UI thread and restored before returning.
 	if f := user.NewProc("SetThreadDpiAwarenessContext"); f.Find() == nil {
 		previous, _, _ := f.Call(^uintptr(3)) // PER_MONITOR_AWARE_V2 (-4)
@@ -347,7 +348,7 @@ func (p *wizard) createControls() bool {
 	p.agree = p.control("BUTTON", "我已阅读并同意许可条款(&A)", 0x3|0x10000, 24, 416, 592, 28, idAgree, p.font)
 	p.componentsGroup = p.control("BUTTON", "安装组件", 0x7, 24, 114, 592, 294, 0, p.font)
 	titles := []string{"USB Link 程序与桌面界面", "Wintun 网络驱动", "iPad 通信组件与 USB 驱动包(&P)", "Mac USB 驱动准备工具(&M)"}
-	details := []string{"必需；已有兼容运行库会直接复用", "必需；官方组件已内置", "可选；使用离线包或官方下载，单独确认 Apple 条款", "可选；工具已内置，连接设备时确认驱动操作"}
+	details := []string{"必需；已有兼容运行库会直接复用", "必需；官方组件已内置", "连接 iPad 时建议勾选；将官方驱动加入 Windows 驱动库", "可选；工具已内置，连接设备时确认驱动操作"}
 	controls := []*uintptr{&p.core, &p.network, &p.ipad, &p.mac}
 	for i, h := range controls {
 		id := 0
@@ -495,7 +496,7 @@ func (p *wizard) render() {
 		p.set(p.next, "完成(&F)")
 		if p.succeeded {
 			p.set(p.heading, "USB Link 已安装")
-			p.set(p.subtitle, "安装完成，可以开始连接设备。")
+			p.set(p.subtitle, "安装完成。打开 USB Link 后，按提示连接设备。")
 			p.set(p.body, "版本："+p.config.Version+"\r\n\r\n安装位置："+p.config.Directory+"\r\n\r\n可选设备驱动会在连接时核验并确认。\r\n可在 Windows「已安装的应用」中卸载 USB Link。")
 			p.show(p.launch, true)
 		} else {

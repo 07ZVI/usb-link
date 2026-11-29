@@ -63,6 +63,23 @@ func TestUSBAdmissionIncompleteDuplicateAndCyclicInputAncestry(t *testing.T) {
 	}
 }
 
+func TestUSBAdmissionUsesOpaqueWindowsInventoryIDs(t *testing.T) {
+	nodes := topology()
+	root := nodes[0].ID
+	volume := DeviceNode{ID: `STORAGE\Volume\_??_USBSTOR#Disk`}
+	if v := USBAdmission(root, append(nodes, volume), true); !v.Admit {
+		t.Fatal(v)
+	}
+	volume.Parent = root
+	volume.ClassGUID = HIDClass
+	if v := USBAdmission(root, append(nodes, volume), true); v.Admit || v.Code != "USB_UNEXPECTED_HID_INTERFACE" {
+		t.Fatal(v)
+	}
+	if validInstance(volume.ID) {
+		t.Fatal("an opaque inventory ID was accepted for writing to installation policy")
+	}
+}
+
 func TestWholeHostHIDBaselineIncludesBuiltInAndCompositeInputs(t *testing.T) {
 	nodes := []DeviceNode{
 		{ID: `ACPI\PNP0303\0`, ClassGUID: KeyboardClass},

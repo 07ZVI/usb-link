@@ -4,6 +4,7 @@ package ipadncm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"suhang/usbnet/internal/app/macconnection"
@@ -91,7 +92,7 @@ func RunConcurrentMacArchive(ctx context.Context, parent string, payload macconn
 			denied = false
 		}
 		if denied || attempts >= 3 {
-			if !denied && !recoveryAttempted && recovery != nil {
+			if !denied && !isAuthorizationTransientError(lastError) && !recoveryAttempted && recovery != nil {
 				recoveryAttempted = recovery(ctx, root, "Mac network initialization failed after bounded retries")
 				if ctx.Err() != nil {
 					return
@@ -153,10 +154,17 @@ func RunConcurrentMacArchive(ctx context.Context, parent string, payload macconn
 			return nil
 		}
 		if !parallel {
-			if join() != nil {
+			if err := joinSharedHostWhileAttached(lease, root, onlyMacIDs); err != nil {
 				lease.Close()
+				if errors.Is(err, ErrSharedHostAttachmentChanged) {
+					if !waitMac(ctx, time.Second) {
+						return
+					}
+					continue
+				}
 				return
 			}
+			RecordSharedHostTiming()
 		}
 		attempt, cancel := lease.Context(), lease.Cancel
 		speedCtx, speedCancel := context.WithTimeout(attempt, 10*time.Second)
@@ -176,12 +184,27 @@ func RunConcurrentMacArchive(ctx context.Context, parent string, payload macconn
 		}, UpdateMacMonitor, join)
 		detachTest()
 		auth.FinishSecurityAttempt()
+		admissionFailed := result.Error == "MAC_CONNECTION_DECLINED_OR_CHANGED"
+		securityFailure := auth.SecurityFailureAfterAttempt(admissionFailed && !result.BridgeStarted)
+		retryInventory := isAuthorizationTransientError(securityFailure)
+		if admissionFailed {
+			if retryInventory {
+				result.Error = authorizationTransientError(securityFailure)
+			} else if securityFailure != "" {
+				result.Error += ": " + securityFailure
+			} else if auth.ConsentStatus != "" && auth.ConsentStatus != "USB_ALLOWED" {
+				result.Error += ": " + auth.ConsentStatus
+			}
+		}
 		hostInvalidated := lease.Invalidated()
 		cancel()
 		lease.Close()
 		UpdateMacMonitor(result)
 		if trace != nil {
 			trace(result)
+		}
+		if result.Error == macconnection.MacDriverRestartRequired {
+			return // Keep the reboot status visible; iPad and the core keep running.
 		}
 		if result.BridgeStarted && !result.CleanupConfirmed {
 			setMacStatus("MONITOR_PAUSED", "MAC_CLEANUP_UNCONFIRMED: "+result.Error)
@@ -206,7 +229,7 @@ func RunConcurrentMacArchive(ctx context.Context, parent string, payload macconn
 			denied = false
 			continue
 		}
-		denied = strings.Contains(result.Error, "DECLINED") || auth.SecurityFailure() != ""
+		denied = !retryInventory && (strings.Contains(result.Error, "DECLINED") || securityFailure != "")
 		if result.Ready && result.CleanupConfirmed {
 			attempts, lastError = 0, ""
 		} else {

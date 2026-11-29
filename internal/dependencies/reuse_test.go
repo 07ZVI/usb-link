@@ -9,8 +9,50 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+type archiveReadFunc func([]byte) (int, error)
+
+func (f archiveReadFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestOfflineArchiveCanRetryAfterInterruptedCopy(t *testing.T) {
+	for _, want := range []error{context.Canceled, errors.New("fixture read failed")} {
+		t.Run(want.Error(), func(t *testing.T) {
+			const body = "official archive fixture"
+			_, platform, asset := fixture(t, body)
+			target := filepath.Join(platform.root, "official.zip")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls := 0
+			in := archiveReadFunc(func(p []byte) (int, error) {
+				calls++
+				if errors.Is(want, context.Canceled) {
+					if calls != 1 {
+						t.Fatal("archive kept reading after cancellation")
+					}
+					cancel()
+					return copy(p, body[:3]), nil
+				}
+				return 0, want
+			})
+			if err := copyPinnedArchiveReader(ctx, asset, in, target); !errors.Is(err, want) {
+				t.Fatalf("copy failed with %v, want %v", err, want)
+			}
+			entries, err := os.ReadDir(platform.root)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("partial cache remained: %v (%v)", entries, err)
+			}
+			if err := copyPinnedArchiveReader(context.Background(), asset, strings.NewReader(body), target); err != nil {
+				t.Fatalf("retry failed: %v", err)
+			}
+			if err := check(asset, target); err != nil {
+				t.Fatalf("retry did not publish the pinned archive: %v", err)
+			}
+		})
+	}
+}
 
 func TestPinnedDLLMigrationPreservesSourceAndFailsClosed(t *testing.T) {
 	data := []byte("official DLL fixture")

@@ -91,7 +91,8 @@ func (p *Peer) FromMacReason(frame []byte) (arp, ip []byte, reason DropReason) {
 		}
 		return nil, nil, DropIPv4Invalid
 	}
-	if !bytes.Equal(b[12:16], ncm.MacIP[:]) || (!bytes.Equal(b[16:20], ncm.WindowsIP[:]) && (p.Internet == nil || !p.Internet(netip.AddrFrom4([4]byte(b[16:20]))))) {
+	src, dst := [4]byte(b[12:16]), [4]byte(b[16:20])
+	if src != ncm.MacIP || dst != ncm.WindowsIP && (p.Internet == nil || !p.Internet(netip.AddrFrom4(dst))) {
 		return nil, nil, DropIPAddress
 	}
 	if !p.learn(e.Source) {
@@ -114,7 +115,8 @@ func (p *Peer) FromWindowsInto(packet, storage []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if (!bytes.Equal(b[12:16], ncm.WindowsIP[:]) && (p.Internet == nil || !p.Internet(netip.AddrFrom4([4]byte(b[12:16]))))) || !bytes.Equal(b[16:20], ncm.MacIP[:]) {
+	src, dst := [4]byte(b[12:16]), [4]byte(b[16:20])
+	if dst != ncm.MacIP || src != ncm.WindowsIP && (p.Internet == nil || !p.Internet(netip.AddrFrom4(src))) {
 		return nil, fmt.Errorf("outside USB peer addresses")
 	}
 	if p.MAC == [6]byte{} {

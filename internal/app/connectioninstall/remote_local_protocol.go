@@ -22,7 +22,7 @@ func localRemoteHandler(api http.Handler, generationActive func() bool) http.Han
 			http.Error(w, "verified USB peer required", http.StatusForbidden)
 			return
 		}
-		allowed := r.Method == "GET" && (r.URL.Path == "/v1/restart" || r.URL.Path == "/v1/status") || r.Method == "POST" && (r.URL.Path == "/v1/restart" || r.URL.Path == "/v1/prepare" || r.URL.Path == "/v1/apply" || r.URL.Path == "/v1/cancel")
+		allowed := r.Method == "GET" && (r.URL.Path == "/v1/restart" || r.URL.Path == "/v1/status") || r.Method == "POST" && (r.URL.Path == "/v1/restart" || r.URL.Path == "/v1/prepare" || r.URL.Path == "/v1/apply" || r.URL.Path == "/v1/cancel" || r.URL.Path == "/v1/vpn-test")
 		if !allowed || r.URL.RawQuery != "" {
 			http.NotFound(w, r)
 			return

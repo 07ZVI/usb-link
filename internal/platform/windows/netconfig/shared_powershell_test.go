@@ -43,6 +43,45 @@ function Get-NetIPAddress {[CmdletBinding()]param($AddressFamily);[pscustomobjec
 		})
 	}
 }
+
+func TestSharedSubnetAllowsOnlyOwnedVPNSplitDefault(t *testing.T) {
+	pwsh := os.Getenv("SUHANG_TEST_PWSH")
+	if pwsh == "" {
+		t.Skip("PowerShell fixture unavailable")
+	}
+	const target = "{A4611646-E050-4D25-B83E-633A5598F302}"
+	script, err := usbaddress.ConflictScript(8, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, guid, alias, prefix, protocol, nextHop string
+		kind, metric, index                          int
+		fail                                         bool
+	}{
+		{"owned split default", usbaddress.VPNGUID, usbaddress.VPNName, "0.0.0.0/1", "NetMgmt", "0.0.0.0", usbaddress.VPNInterfaceType, 0, 31, false},
+		{"other adapter", target, usbaddress.VPNName, "0.0.0.0/1", "NetMgmt", "0.0.0.0", usbaddress.VPNInterfaceType, 0, 31, true},
+		{"wrong adapter name", usbaddress.VPNGUID, "Other VPN", "0.0.0.0/1", "NetMgmt", "0.0.0.0", usbaddress.VPNInterfaceType, 0, 31, true},
+		{"wrong adapter type", usbaddress.VPNGUID, usbaddress.VPNName, "0.0.0.0/1", "NetMgmt", "0.0.0.0", 6, 0, 31, true},
+		{"wrong route index", usbaddress.VPNGUID, usbaddress.VPNName, "0.0.0.0/1", "NetMgmt", "0.0.0.0", usbaddress.VPNInterfaceType, 0, 32, true},
+		{"conflicting USB prefix", usbaddress.VPNGUID, usbaddress.VPNName, "10.6.9.0/24", "NetMgmt", "0.0.0.0", usbaddress.VPNInterfaceType, 0, 31, true},
+		{"different metric", usbaddress.VPNGUID, usbaddress.VPNName, "0.0.0.0/1", "NetMgmt", "0.0.0.0", usbaddress.VPNInterfaceType, 1, 31, true},
+		{"different protocol", usbaddress.VPNGUID, usbaddress.VPNName, "0.0.0.0/1", "Local", "0.0.0.0", usbaddress.VPNInterfaceType, 0, 31, true},
+		{"different gateway", usbaddress.VPNGUID, usbaddress.VPNName, "0.0.0.0/1", "NetMgmt", "10.6.9.2", usbaddress.VPNInterfaceType, 0, 31, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := fmt.Sprintf(`function Get-NetAdapter {[CmdletBinding()]param([switch]$IncludeHidden);[pscustomobject]@{ifIndex=8;InterfaceGuid='%s'};[pscustomobject]@{ifIndex=31;InterfaceGuid='%s';Name='%s';InterfaceType=%d}}
+function Get-NetRoute {[CmdletBinding()]param($AddressFamily,$PolicyStore);[pscustomobject]@{DestinationPrefix='%s';InterfaceIndex=%d;NextHop='%s';RouteMetric=%d;Protocol='%s'}}
+function Get-NetIPAddress {[CmdletBinding()]param($AddressFamily)}
+`, target, test.guid, test.alias, test.kind, test.prefix, test.index, test.nextHop, test.metric, test.protocol)
+			out, runErr := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-Command", fixture+script+"Write-Output 'OK'").CombinedOutput()
+			if test.fail && (runErr == nil || !strings.Contains(string(out), "USB subnet conflicts with an existing route")) || !test.fail && runErr != nil {
+				t.Fatalf("%v %s", runErr, out)
+			}
+		})
+	}
+}
+
 func TestSharedMacUsesOnlyHostRoutes(t *testing.T) {
 	g := "{A4611646-E050-4D25-B83E-633A5598F302}"
 	s, _, e := SharedProfileScripts(7, g, 1500, "0123456789abcdef01234567", nil)

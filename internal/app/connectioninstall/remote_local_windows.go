@@ -34,6 +34,24 @@ import (
 
 const localRemoteBuild = true
 
+var (
+	localVPNDiagnosticsMu sync.RWMutex
+	localVPNDiagnosticsFn func() any
+	localVPNTestHandler   http.Handler
+)
+
+func RegisterLocalVPNDiagnostics(fn func() any) {
+	localVPNDiagnosticsMu.Lock()
+	localVPNDiagnosticsFn = fn
+	localVPNDiagnosticsMu.Unlock()
+}
+
+func RegisterLocalVPNTest(h http.Handler) {
+	localVPNDiagnosticsMu.Lock()
+	localVPNTestHandler = h
+	localVPNDiagnosticsMu.Unlock()
+}
+
 type localRemoteState struct {
 	consent    localRemoteConsentGate
 	startup    localRemoteStartupCleanup
@@ -217,7 +235,19 @@ func (m *RemoteManager) openLocalRemote() error {
 		return fmt.Errorf("LOCAL_REMOTE_USB_GENERATION_CHANGED")
 	}
 	if m.api == nil {
-		api := &remoteupdate.Server{Version: m.version, Token: m.config.Token, Key: remoteupdate.PublisherKey(), Status: m.localRemoteStatus, Diagnostics: func() any { return map[string]any{"native_smb": NativeSMBDiagnostics()} }, Resilient: func() bool { return true }}
+		api := &remoteupdate.Server{Version: m.version, Token: m.config.Token, Key: remoteupdate.PublisherKey(), Status: m.localRemoteStatus, Diagnostics: func() any {
+			out := map[string]any{"native_smb": NativeSMBDiagnostics()}
+			localVPNDiagnosticsMu.RLock()
+			fn := localVPNDiagnosticsFn
+			localVPNDiagnosticsMu.RUnlock()
+			if fn != nil {
+				out["vpn"] = fn()
+			}
+			return out
+		}, Resilient: func() bool { return true }}
+		localVPNDiagnosticsMu.RLock()
+		api.VPNTest = localVPNTestHandler
+		localVPNDiagnosticsMu.RUnlock()
 		api.Stage = func(manifest remoteupdate.Manifest, body io.Reader) (string, error) {
 			if !m.localRemoteActiveAPI(api) {
 				return "", fmt.Errorf("LOCAL_REMOTE_USB_REVOKED")

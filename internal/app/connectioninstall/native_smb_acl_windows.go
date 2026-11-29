@@ -210,12 +210,12 @@ func sameSMBRootDACL(a, b string) bool {
 	return true
 }
 func grantSMBRoot(id, path string, sids []string) error {
-	return updateSMBRootGrants(id, path, sids, false)
-}
-func updateSMBRootGrants(id, path string, sids []string, reconfigure bool) error {
-	if len(sids) == 0 && !reconfigure {
+	if len(sids) == 0 {
 		return nil
 	}
+	return updateSMBRootGrants(id, path, sids)
+}
+func updateSMBRootGrants(id, path string, sids []string) error {
 	c, e := loadSMBACLs()
 	if e != nil {
 		return e
@@ -259,7 +259,7 @@ func updateSMBRootGrants(id, path string, sids []string, reconfigure bool) error
 		if !strings.EqualFold(previous.Path, path) || previous.FileID != "" && previous.FileID != fileID {
 			return fmt.Errorf("SMB_ROOT_IDENTITY_CHANGED: %s", path)
 		}
-		if !previous.Retained && previous.After != "" && sameSMBRootDACL(before, previous.After) && (!reconfigure || sameSMBGrants(previous.Grants, sids)) {
+		if !previous.Retained && previous.After != "" && sameSMBRootDACL(before, previous.After) && sameSMBGrants(previous.Grants, sids) {
 			return nil
 		}
 		if sameSMBRootDACL(before, previous.Before) {
@@ -275,14 +275,14 @@ func updateSMBRootGrants(id, path string, sids []string, reconfigure bool) error
 				if e := restoreSMBRoot(id); e != nil {
 					return e
 				}
-				return updateSMBRootGrants(id, path, sids, reconfigure)
+				return updateSMBRootGrants(id, path, sids)
 			}
 		}
 		if previous != nil {
 			if previous.After == "" || !sameSMBRootDACL(before, previous.After) && !sameSMBRootDACL(before, previous.PreviousAfter) {
 				return fmt.Errorf("SMB_FOLDER_ACL_CHANGED: %s", path)
 			}
-			if sameSMBRootDACL(before, previous.After) && (!reconfigure || sameSMBGrants(previous.Grants, sids)) {
+			if sameSMBRootDACL(before, previous.After) && sameSMBGrants(previous.Grants, sids) {
 				return nil
 			}
 			before = previous.Before

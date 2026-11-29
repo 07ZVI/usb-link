@@ -43,8 +43,8 @@ internal sealed class StatusPill : Border
     public StatusPill(string text = "", double size = Scale.Secondary)
     {
         Label = ViewControls.Label(text, size, FontWeight.SemiBold);
-        Background = Brushes.Transparent;
-        Padding = new Thickness(0);
+        CornerRadius = new CornerRadius(99);
+        Padding = new Thickness(8, 3);
         HorizontalAlignment = HorizontalAlignment.Left; VerticalAlignment = VerticalAlignment.Center;
         var content = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = Scale.Snug };
         dot.VerticalAlignment = VerticalAlignment.Center;
@@ -60,6 +60,7 @@ internal sealed class StatusPill : Border
     {
         if (text != null) Label.Text = text;
         if (Tone != tone) { Tone = tone; ToneChanged?.Invoke(tone); }
+        this.Res(BackgroundProperty, tone + "Soft");
         dot.Res(BackgroundProperty, tone);
         Label.Res(TextBlock.ForegroundProperty, tone == "Idle" ? "Muted" : tone);
     }
@@ -99,13 +100,15 @@ internal static class SettingRow
     // Row anatomy (System Settings): 12 | 28 tile | 12 | title + description | 12 | control | 12, at least 44 tall.
     static Grid Layout(string icon, string title, string description, string? tip, Control end, Control? detail, string tone)
     {
-        var heading = tip == null ? (Control)Label(title, Scale.Body, FontWeight.Medium) : Row(Scale.Tight, Label(title, Scale.Body, FontWeight.Medium), Info(tip));
+        var heading = tip == null ? (Control)Label(title, Scale.Body, FontWeight.SemiBold) : Row(Scale.Tight, Label(title, Scale.Body, FontWeight.SemiBold), Info(tip));
         var note = Label(description, Scale.Subheadline, key: "Muted"); note.Classes.Add("desc");
         var lines = Column(Scale.Hair, heading, note);
         if (detail != null) lines.Children.Add(detail);
         lines.VerticalAlignment = VerticalAlignment.Center; lines.Margin = new Thickness(Scale.Medium, 0, Scale.Medium, 0);
         end.VerticalAlignment = VerticalAlignment.Center;
-        var glyph = Icons.Make(icon, Scale.IconControl, "Muted");
+        var glyph = tone.StartsWith("Tile", StringComparison.Ordinal)
+            ? IconTile.Solid(icon, tone, Scale.RowIcon)
+            : IconTile.Make(icon, tone == "Idle" ? "Muted" : tone, tone + "Soft", Scale.RowIcon);
         glyph.VerticalAlignment = VerticalAlignment.Center;
         var grid = Columns("Auto,*,Auto", glyph, lines, end);
         grid.MinHeight = Scale.RowHeight - 2 * Scale.Small;
@@ -194,15 +197,15 @@ internal static class AppWindow
         return window;
     }
 
-    /// Page frame: header, optional banner row, body (fills the height) and a quiet footer line.
-    public static Control Page(Control header, Control body, Control? footer = null, Control? banner = null)
+    /// Page frame: optional compact action bar, optional banner row, body (fills the height) and a quiet footer line.
+    public static Control Page(Control? header, Control body, Control? footer = null, Control? banner = null)
     {
-        // Header, 20, optional banner, body, 12, optional footer: empty slots take no space at all.
         var grid = new Grid { Margin = new Thickness(0, Scale.Tight, 0, 0) };
-        var parts = new List<(Control Part, string Size, double Gap)> { (header, "Auto", 0) };
-        if (banner != null) parts.Add((banner, "Auto", Scale.Medium));
-        parts.Add((body, "*", Scale.Large));
-        if (footer != null) parts.Add((footer, "Auto", Scale.Medium));
+        var parts = new List<(Control Part, string Size, double Gap)>();
+        if (header != null) parts.Add((header, "Auto", 0));
+        if (banner != null) parts.Add((banner, "Auto", parts.Count > 0 ? Scale.Tight : 0));
+        parts.Add((body, "*", parts.Count > 0 ? Scale.Tight : 0));
+        if (footer != null) parts.Add((footer, "Auto", Scale.Small));
         foreach (var (part, size, gap) in parts)
         {
             if (gap > 0) grid.RowDefinitions.Add(new RowDefinition(gap, GridUnitType.Pixel));
@@ -215,17 +218,13 @@ internal static class AppWindow
     /// Title, one line of explanation and the window-level actions on the right.
     public static Control Header(string title, string? subtitle, params Control[] actions) => Header(title, string.IsNullOrEmpty(subtitle) ? null : Hint(subtitle), actions);
 
-    /// A tool page's header: a large title and its live subtitle on the left, actions on the right. No illustration:
-    /// the page gets its weight from the 26-pt title and the 24-pt air below it. (`orb` is kept for callers; unused.)
+    /// Compact right-aligned page action strip (large titles and subtitles omitted to keep tool views spacious).
     public static Control Hero(string orb, string title, TextBlock? subtitle, params Control[] actions)
     {
-        var text = Column(Scale.Tight, Label(title, Scale.LargeTitle, FontWeight.Bold));
-        if (subtitle != null) { subtitle.TextWrapping = TextWrapping.Wrap; subtitle.TextTrimming = TextTrimming.None; subtitle.FontSize = Scale.Body; text.Children.Add(subtitle); }
-        text.VerticalAlignment = VerticalAlignment.Bottom;
-        var row = Row(Scale.Small, actions); row.VerticalAlignment = VerticalAlignment.Bottom;
-        var bar = Columns("*,Auto", text, row);
-        bar.ColumnSpacing = Scale.Regular; bar.Margin = new Thickness(Scale.Tight, Scale.Small, 0, Scale.Tight);
-        return bar;
+        var row = Row(Scale.Small, actions);
+        row.HorizontalAlignment = HorizontalAlignment.Right;
+        row.IsVisible = actions.Length > 0;
+        return row;
     }
     public static Control Hero(string orb, string title, string? subtitle, params Control[] actions) => Hero(orb, title, string.IsNullOrEmpty(subtitle) ? null : Hint(subtitle), actions);
 
@@ -240,18 +239,19 @@ internal static class AppWindow
     }
 
     /// Asks before something destructive or irreversible. The caller keeps only the follow-up action.
-    public static void Confirm(Window? owner, string title, string text, string confirm, Action apply, bool danger = false, string? detail = null)
+    public static void Confirm(Window? owner, string title, string text, string confirm, Action apply, bool danger = false, string? detail = null, Action? cancel = null)
     {
-        if (owner == null) return;
+        if (owner == null) { cancel?.Invoke(); return; }
         Window? dialog = null;
+        var confirmed = false;
         var body = Column(Scale.Medium, Label(title, Scale.Title2, FontWeight.SemiBold));
         if (!string.IsNullOrEmpty(detail)) body.Children.Add(Hint(detail, "Subtle"));
         body.Children.Add(Hint(text, "Ink", Scale.Body));
-        var buttons = Row(8, Action("取消", () => dialog!.Close()), Action(confirm, () => { dialog!.Close(); apply(); }, primary: true, danger: danger));
+        var buttons = Row(8, Action("取消", () => dialog!.Close()), Action(confirm, () => { confirmed = true; dialog!.Close(); apply(); }, primary: true, danger: danger));
         buttons.HorizontalAlignment = HorizontalAlignment.Right; buttons.Margin = new Thickness(0, Scale.Small, 0, 0);
         body.Children.Add(buttons);
         dialog = Dialog(title, 480, body);
-        dialog.Closed += (_, _) => dialog.Content = null;
+        dialog.Closed += (_, _) => { dialog.Content = null; if (!confirmed) cancel?.Invoke(); };
         _ = dialog.ShowDialog(owner);
     }
 }
@@ -282,12 +282,20 @@ internal static class ListItem
         foreach (var c in body) content.Children.Add(c);
         return Card(content, new Thickness(16, 12));
     }
-    /// A dense row for long inventories: title and kind share one line, one muted line of facts, then body rows.
-    public static Border Compact(string title, string kind, string facts, Control? trailing = null, params Control[] body)
+    /// A dense row for long inventories: optional leading icon, title and kind share one line, one muted line of facts, then body rows.
+    public static Border Compact(string title, string kind, string facts, Control? trailing = null, string? icon = null, params Control[] body)
     {
         var name = Label(title, Scale.Body, FontWeight.SemiBold);
         var type = Label(kind, Scale.Caption, key: "Muted");
-        var heading = Columns("Auto,*", name, type); heading.ColumnSpacing = 8;
+        Grid heading;
+        if (string.IsNullOrEmpty(icon)) {
+            heading = Columns("Auto,*", name, type);
+        } else {
+            var glyph = Icons.Fixed(icon, 16, "Muted");
+            glyph.VerticalAlignment = VerticalAlignment.Center;
+            heading = Columns("Auto,Auto,*", glyph, name, type);
+        }
+        heading.ColumnSpacing = 8;
         type.VerticalAlignment = VerticalAlignment.Center; name.VerticalAlignment = VerticalAlignment.Center;
         var head = Columns("*,Auto", heading, trailing ?? Gap()); head.ColumnSpacing = 8;
         var content = Column(4, head);
@@ -360,12 +368,77 @@ internal static class Friendly
         ("NATIVE_SMB_RECEIPT_CHANGED", "已有共享的保存設定與目前設定不一致；不一定是新添加的磁碟有問題。請查看詳細錯誤。"),
         ("NATIVE_SMB_CHANGED_IN_WINDOWS", "這個共享已在 Windows 中被修改，請在 Windows 核對，或改由 Windows 管理。"),
         ("NATIVE_SMB_NAME_CONFLICT", "已有同名的共享，請改用其他資料夾或名稱。"),
+        ("NATIVE_SMB_USB_PERMISSIONS_UNCONFIRMED", "尚未確認 USB 共享的防火牆規則。請確認設備連線後按「重試共享」。"),
+        ("NATIVE_SMB_DISABLE_PENDING", "上一次關閉共享尚未完成。程式會繼續處理；完成後可再次開啟共享。"),
+        ("CORE_SHARE_SESSION_CHANGED", "Windows 登入工作階段已變更。請回到安裝 USB Link 的 Windows 帳戶桌面，再重試共享操作。"),
         ("CORE_UI_ACTION_FAILED", "操作未能送達背景程式，尚未確認是否執行。可稍後重試。"),
+        ("APP_NETWORK_MAC_NOT_ATTACHED", "請先接上並授權 Mac USB 連線。"),
+        ("APP_NETWORK_MAC_AMBIGUOUS", "偵測到多條 Mac USB 連線，無法確認要使用的網路介面。"),
+        ("APP_NETWORK_PROXY_PORT_INVALID", "請輸入 1 至 65535 的 SOCKS5 連接埠。445 和 10690 已保留。"),
+        ("APP_NETWORK_OPERATION_BUSY", "上一個程式網路操作仍在進行，請稍候再試。"),
+        ("APP_NETWORK_CORE_PROTECTED", "USB Link 核心程式受到保護。"),
+        ("APP_NETWORK_APPLICATION_LIMIT", "已達可套用的程式規則數量上限。"),
+        ("APP_NETWORK_APPLICATION_INVALID", "程式規則中有無效路徑、重複項目或無效的權限。"),
+        ("APP_NETWORK_REQUEST_INVALID", "程式網路操作的資料無效，請重新整理再試。"),
+        ("APP_NETWORK_JOURNAL_LIMIT", "已達網路還原記錄上限。"),
+        ("APP_NETWORK_JOURNAL_MISSING", "找不到網路規則所屬的還原記錄。"),
+        ("APP_NETWORK_FILTER_INVALID", "程式網路規則未通過範圍檢查。"),
+        ("APP_NETWORK_WEIGHT_READBACK_FAILED", "Windows 回報的程式網路規則優先順序不符。"),
+        ("APP_NETWORK_EXIT_CLEANUP_PENDING", "尚未確認退出前的程式網路規則已清除。"),
+        ("VPN_PROXY_PORT_INVALID", "請輸入 1 至 65535 的代理連接埠，避開 SSH（22）、SMB（445）、10690 及 Moonlight（47984–47990、47998–48010）。"),
+        ("VPN_SS_PASSWORD_REQUIRED", "請輸入與 Mac 圈 X SS 伺服器相同的密碼。"),
+        ("VPN_IPAD_NOT_ATTACHED", "請連接 iPad 並確認 USB Link 已識別裝置。"),
+        ("VPN_IPAD_AMBIGUOUS", "偵測到多個 iPad USB 介面，請核對裝置。"),
+        ("VPN_SS_UNREACHABLE", "無法連上 Mac USB 的圈 X SS 伺服器。請核對 USB 連線、連接埠和 Mac 防火牆規則。"),
+        ("VPN_SS_AUTH_FAILED", "圈 X SS 認證失敗。請核對密碼及 aes-128-gcm 加密方式。"),
+        ("VPN_SS_PROBE_FAILED", "圈 X SS 沒有回傳可驗證的 DNS 回覆。請核對密碼、加密方式與圈 X 的外網連線。"),
+        ("VPN_SS_PROTOCOL_INVALID", "圈 X SS 回覆格式無效。請核對加密方式為 aes-128-gcm。"),
+        ("VPN_UPSTREAM_MODE_INVALID", "外網上游模式無效。請選擇圈 X SS 伺服器或 SOCKS5 代理。"),
+        ("VPN_ADAPTER_FAILED", "無法啟動或使用 USB Link VPN 虛擬網卡。"),
+        ("VPN_INTERFACE_OCCUPIED", "USB Link VPN 網卡已存在。請重新啟動 USB Link 以完成還原。"),
+        ("VPN_INTERFACE_IDENTITY", "VPN 網卡的 Windows 識別資料已變更。"),
+        ("VPN_SUBNET_CONFLICT", "VPN 網段 10.6.11.0/30 已被另一張網卡使用。"),
+        ("VPN_ROUTE_IDENTITY", "VPN 網路項目已變更，無法確認能安全移除。"),
+        ("VPN_ROUTE_READBACK", "Windows 尚未確認 VPN 接管路由。"),
+        ("VPN_RECOVERY_REQUIRED", "VPN 尚待還原。請重新啟動 USB Link 後再試。"),
+        ("VPN_FILTER_READBACK", "Windows 回報的 VPN 防火牆規則與預期不符。"),
+        ("VPN_STACK_INIT", "無法啟動 VPN 協定堆疊。"),
+        ("VPN_PHYSICAL_INTERFACE_UNAVAILABLE", "找不到可用於原網連線的實體網卡。"),
+        ("VPN_SOCKS_RELAY_REJECTED", "圈 X SOCKS5 拒絕了這次轉送。"),
+        ("VPN_SOCKS_RELAY_ADDRESS_INVALID", "圈 X 回傳的 UDP 中繼位址無法透過已授權的 Mac 網卡使用。"),
+        ("VPN_IMAGE_UNAVAILABLE", "無法確認此程式的執行檔。"),
+        ("VPN_IMAGE_CHANGED", "執行檔已變更，請重新確認外網權限。"),
+        ("VPN_OWNER_UNAVAILABLE", "無法確認連線屬於哪個程式。"),
+        ("VPN_DNS_PACKET_INVALID", "DNS 封包格式無效，已停止轉送。"),
+        ("VPN_FLOW_BLOCKED", "此連線已受外網規則封鎖。"),
+        ("VPN_REQUEST_QUEUE_FULL", "待確認的外網連線已達上限。"),
+        ("VPN_REQUEST_EXPIRED", "此連線請求已逾時，請讓程式重新連線。"),
+        ("VPN_DECISION_INVALID", "外網許可選項無效，請重新確認。"),
+        ("VPN_SOCKS_UNREACHABLE", "無法透過 USB 連上 SOCKS5 服務。請確認所選裝置、橋接腳本和監聽連接埠。"),
+        ("VPN_MAC_INTERFACE_UNAVAILABLE", "無法確認 Mac USB 介面。"),
+        ("VPN_SOCKS_HANDSHAKE_FAILED", "SOCKS5 握手未完成，請確認服務正在執行。"),
+        ("VPN_SOCKS_PROTOCOL_INVALID", "該連接埠回傳的協定不是 SOCKS5。"),
+        ("VPN_SOCKS_AUTH_UNSUPPORTED", "該服務未接受免驗證的 SOCKS5 握手。"),
+        ("SSH_LOCK_EXECUTABLE_INVALID", "無法確認 OpenSSH 位於 Windows 或官方 MSI 的標準安裝位置。"),
+        ("SSH_LOCK_EXECUTABLE_CHANGED", "OpenSSH 安裝路徑已變更，請檢查 Windows 上目前的服務與鎖定設定。"),
+        ("SSH_LOCK_PORT_UNCONFIRMED", "僅支援確認所有 SSH 監聽位址都使用 TCP 22 的設定。"),
+        ("SSH_LOCK_BLOCK_UNCONFIRMED", "Windows 尚未確認 SSH 封鎖規則。"),
+        ("SSH_LOCK_PERMIT_UNCONFIRMED", "USB Mac 放行未通過核對。"),
+        ("SSH_LOCK_PERMIT_REVOKE_UNCONFIRMED", "Windows 尚未確認已撤銷 USB Mac 放行。"),
+        ("SSH_LOCK_STATUS_UNAVAILABLE", "無法從 Windows 讀取 USB Mac 鎖定狀態。"),
+        ("SSH_LOCK_JOURNAL_INVALID", "OpenSSH 鎖定的還原記錄未通過核對。"),
+        ("SSH_LOCK_FILTER_INVALID", "OpenSSH 鎖定規則未通過範圍檢查。"),
+        ("SSH_LOCK_WEIGHT_READBACK_FAILED", "Windows 回報的 OpenSSH 規則優先順序不符。"),
+        ("SSH_LOCK_PERSISTENCE_READBACK_FAILED", "Windows 尚未確認 OpenSSH 封鎖規則已永久保存。"),
+        ("SSH_LOCK_PERMIT_REVOKE_FAILED", "Windows 未能關閉 USB Mac 放行工作階段。"),
+        ("SSH_LOCK_FILTER_STILL_PRESENT", "Windows 仍回報該 OpenSSH 規則存在。"),
+        ("SSH_LOCK_DISABLE_UNCONFIRMED", "尚未確認已解除 USB Mac 鎖定。"),
         ("SECURITY_OPERATION_BUSY", "上一個安全操作仍在進行，請稍候再試。"),
         ("USB_TRACE_NO_SAFE_EVENT_SCHEMA", "未找到可安全記錄的 USB 事件格式。"),
     };
     static readonly (string Prefix, string Text)[] Families =
     {
+        ("APP_NETWORK_", "程式的網路設定未完成。"), ("VPN_", "未能確認 USB 外網連線。"), ("SSH_LOCK_", "OpenSSH 的 USB 範圍未能確認。"),
         ("FIREWALL_", "防火牆規則未能確認生效。"), ("NATIVE_SMB_", "Windows 共享設定未完成。"), ("SMB_", "Windows 共享設定未完成。"),
         ("INTERNET_", "網際網路共享未完成。"), ("USB_", "USB 狀態未能確認。"), ("0x", "Windows 回報了錯誤。"),
     };

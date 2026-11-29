@@ -29,6 +29,26 @@ func supportsDotnet10(list string) bool {
 	return false
 }
 
+// The private ZIP is installed at its pinned patch version. A truncated
+// receipt must not mark it ready merely because the remaining hashes match.
+func hasDotnetRuntimeFiles(version string, files map[string]string) bool {
+	framework := "shared/Microsoft.NETCore.App/" + version + "/"
+	for _, path := range []string{
+		"dotnet.exe",
+		"host/fxr/" + version + "/hostfxr.dll",
+		framework + "hostpolicy.dll",
+		framework + "coreclr.dll",
+		framework + "System.Private.CoreLib.dll",
+		framework + "Microsoft.NETCore.App.deps.json",
+		framework + "Microsoft.NETCore.App.runtimeconfig.json",
+	} {
+		if files[path] == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // An original compatible DLL is reusable even if another installer supplied it.
 // The byte pin supplies the identity; product-created receipt files are optional.
 func matchingDLL(path, want string) bool {

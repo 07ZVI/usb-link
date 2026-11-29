@@ -5,13 +5,18 @@ import (
 	"fmt"
 )
 
+type InstallationPlan struct {
+	CleanupLegacy         bool
+	ResumeAcceptedCleanup bool
+}
+
 // InstallationActions keep preparation and legacy cleanup separate. A read-only
 // match cannot authorize removal before every selected component is ready.
 type InstallationActions struct {
-	Check    func() (bool, error)
+	Check    func() (InstallationPlan, error)
 	Prepare  func(context.Context, string) error
 	Cleanup  func(context.Context) error
-	Install  func(context.Context) (string, error)
+	Install  func(ctx context.Context, cleanupOnly bool) (string, error)
 	Progress func(string)
 	Record   func(stage, state string, err error)
 }
@@ -35,7 +40,7 @@ func Install(ctx context.Context, options Options, a InstallationActions) (strin
 	}
 	progress("正在检查现有安装…")
 	record("preflight", "started", nil)
-	cleanup, e := a.Check()
+	plan, e := a.Check()
 	if e != nil {
 		record("preflight", "failed", e)
 	} else {
@@ -44,7 +49,14 @@ func Install(ctx context.Context, options Options, a InstallationActions) (strin
 	if e != nil {
 		return "", e
 	}
-	for _, id := range options.Dependencies() {
+	if plan.CleanupLegacy && plan.ResumeAcceptedCleanup {
+		return "", fmt.Errorf("SETUP_PLAN_INVALID")
+	}
+	var components []string
+	if !plan.ResumeAcceptedCleanup {
+		components = options.Dependencies()
+	}
+	for _, id := range components {
 		if e := ctx.Err(); e != nil {
 			return "", e
 		}
@@ -58,7 +70,7 @@ func Install(ctx context.Context, options Options, a InstallationActions) (strin
 	if e := ctx.Err(); e != nil {
 		return "", e
 	}
-	if cleanup {
+	if plan.CleanupLegacy {
 		progress("正在备份并清理已删除程序的旧安装记录…")
 		record("legacyCleanup", "started", nil)
 		if e := a.Cleanup(ctx); e != nil {
@@ -70,9 +82,13 @@ func Install(ctx context.Context, options Options, a InstallationActions) (strin
 	if e := ctx.Err(); e != nil {
 		return "", e
 	}
-	progress("正在安装 USB Link…")
+	if plan.ResumeAcceptedCleanup {
+		progress("新版本已通过初始化核验，正在继续清理旧文件…")
+	} else {
+		progress("正在安装 USB Link…")
+	}
 	record("install", "started", nil)
-	path, err := a.Install(ctx)
+	path, err := a.Install(ctx, plan.ResumeAcceptedCleanup)
 	if err != nil {
 		record("install", "failed", err)
 	} else {

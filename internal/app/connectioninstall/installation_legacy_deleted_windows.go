@@ -454,17 +454,23 @@ func deletedInstallService(m *mgr.Mgr, remove bool) (*mgr.Service, error) {
 // The initial preflight may recognize only the exact reviewed legacy state.
 // Normal installs, authenticated fixed-layout repair and interrupted updates
 // retain their existing gates. Mutation repeats the legacy proof under a lease.
-func PlanLocalInstallationForSetup(version string) (cleanup bool, err error) {
-	_, integrationError := inspectInstallationIntegrations()
+func PlanLocalInstallationForSetup(version string) (cleanupLegacy, resumeAcceptedCleanup bool, err error) {
 	normal := PreflightLocalInstallationForSetup(version)
 	if normal == nil {
-		return false, integrationError
+		resume, e := acceptedInstallationCleanupPending(version)
+		if e != nil || resume {
+			return false, resume, e
+		}
+	}
+	_, integrationError := inspectInstallationIntegrations()
+	if normal == nil {
+		return false, false, integrationError
 	}
 	if e := pendingInstallationRemoval(); e != nil {
-		return false, e
+		return false, false, e
 	}
 	if e := InspectReportedDeletedInstallation(); e != nil {
-		return false, errors.Join(integrationError, fmt.Errorf("%w\n旧安装记录无法自动清理：%v", normal, e))
+		return false, false, errors.Join(integrationError, fmt.Errorf("%w\n旧安装记录无法自动清理：%v", normal, e))
 	}
-	return true, integrationError
+	return true, false, integrationError
 }

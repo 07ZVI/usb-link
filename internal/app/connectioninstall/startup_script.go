@@ -40,7 +40,9 @@ function Failure-Kind($e){
 }
 try{
  $tasks=@(Product-Tasks);$enabled=$false;foreach($t in $tasks){$enabled=(Check-Owned $t) -or $enabled}
- if($env:SUHANG_STARTUP_MODE -eq 'ON'){
+ # Preserve an already verified task so its delayed logon trigger can run.
+ $currentVerified=$tasks.Count -eq 1 -and $enabled -and $tasks[0].TaskName -ceq $env:SUHANG_TASK_NAME -and [IO.Path]::GetFullPath($tasks[0].Actions[0].Execute) -ieq $env:SUHANG_EXE
+ if($env:SUHANG_STARTUP_MODE -eq 'ON' -and -not $currentVerified){
   $phase='REGISTER';$operation='CONNECT';$scheduler=New-Object -ComObject 'Schedule.Service';$scheduler.Connect()
   $operation='ROOT_FOLDER';$folder=$scheduler.GetFolder('\')
   # ValidateOnly does not register or change a task. All credentials remain the
@@ -57,7 +59,7 @@ try{
   $phase='REMOVE';$operation='REMOVE';foreach($t in $tasks){if($t.TaskName -cne $env:SUHANG_TASK_NAME){$fresh=@(Product-Tasks|Where-Object {$_.TaskName -ceq $t.TaskName});if($fresh.Count -ne 1){throw 'STARTUP_READBACK_CHANGED'};$null=Check-Owned $fresh[0];$fresh[0]|Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop}}
  }elseif($env:SUHANG_STARTUP_MODE -eq 'OFF'){
   $phase='REMOVE';$operation='REMOVE';foreach($t in $tasks){$fresh=@(Product-Tasks|Where-Object {$_.TaskName -ceq $t.TaskName});if($fresh.Count -ne 1){throw 'STARTUP_READBACK_CHANGED'};$null=Check-Owned $fresh[0];$fresh[0]|Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop}
- }elseif($env:SUHANG_STARTUP_MODE -cne 'QUERY'){throw 'STARTUP_MODE_INVALID'}
+ }elseif($env:SUHANG_STARTUP_MODE -cnotin @('ON','QUERY')){throw 'STARTUP_MODE_INVALID'}
  $phase='READBACK';$operation='READBACK';$final=@(Product-Tasks);$enabled=$false;foreach($t in $final){$enabled=(Check-Owned $t) -or $enabled}
  if($env:SUHANG_STARTUP_MODE -eq 'ON' -and ($final.Count -ne 1 -or $final[0].TaskName -cne $env:SUHANG_TASK_NAME -or -not $enabled -or [IO.Path]::GetFullPath($final[0].Actions[0].Execute) -ine $env:SUHANG_EXE)){throw 'STARTUP_READBACK_CHANGED'}
  if($env:SUHANG_STARTUP_MODE -eq 'OFF' -and $final.Count -ne 0){throw 'STARTUP_READBACK_CHANGED'}

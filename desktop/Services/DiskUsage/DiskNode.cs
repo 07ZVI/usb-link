@@ -20,11 +20,13 @@ internal sealed class DiskNode
     internal long Revision;
     internal DateTime OwnWriteUtc;
     internal long[]? CategorySizes;
+    internal Dictionary<string, (long Size, long Count, DateTime LastWriteUtc)>? ExtensionStats;
 
     internal DiskNode Copy(DiskNode? parent) => new() {
         Name=Name, FullPath=FullPath, Kind=Kind, Size=Size, LogicalSize=LogicalSize, FileCount=FileCount,
         DirectoryCount=DirectoryCount, LastWriteUtc=LastWriteUtc, Category=Category, Issue=Issue,
-        Extension=Extension, Parent=parent, OwnWriteUtc=OwnWriteUtc
+        Extension=Extension, Parent=parent, OwnWriteUtc=OwnWriteUtc,
+        ExtensionStats=ExtensionStats is null ? null : new(ExtensionStats, StringComparer.OrdinalIgnoreCase)
     };
 
     internal static DiskNode Aggregate(DiskNode parent, long size, long logical, long files, long directories = 0) => new() {

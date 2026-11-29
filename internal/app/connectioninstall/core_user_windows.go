@@ -40,8 +40,8 @@ func coreShareUser(ownerSID string) (func(func() error) error, func(), error) {
 		return nil, nil, fmt.Errorf("CORE_SHARE_IMPERSONATION_LEVEL_INVALID")
 	}
 	return func(f func() error) error {
-		// The retained catalogue token is invalidated when its interactive session
-		// changes. A different logged-in account never inherits this user's grants.
+		// The console may change between token acquisition and the operation.
+		// A different logged-in account never inherits this user's grants.
 		if windows.WTSGetActiveConsoleSessionId() != session {
 			return fmt.Errorf("CORE_SHARE_SESSION_CHANGED")
 		}
@@ -67,6 +67,16 @@ func coreShareUser(ownerSID string) (func(func() error) error, func(), error) {
 		return f()
 	}, func() { impersonation.Close() }, nil
 }
+
+func withCoreShareUser(ownerSID string, f func() error) error {
+	run, release, e := coreShareUser(ownerSID)
+	if e != nil {
+		return e
+	}
+	defer release()
+	return run(f)
+}
+
 func sharedDirectoryOwnerSID() (string, error) {
 	if sid, ok := BoundCoreOwnerSID(); ok {
 		return sid, nil
@@ -92,12 +102,7 @@ func WithBoundCoreUser(f func() error) error {
 	if _, e = ActivateCoreOwner(self); e != nil {
 		return e
 	}
-	run, release, e := coreShareUser(owner)
-	if e != nil {
-		return e
-	}
-	defer release()
-	return run(f)
+	return withCoreShareUser(owner, f)
 }
 
 // Passing the explicit user token to SHGetKnownFolderPath avoids resolving the

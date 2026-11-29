@@ -41,6 +41,9 @@ internal sealed record ProcessTrust(string Status, string Reason = "", string Pu
 internal sealed record RunningProgram(int Pid, long Started, string Name, string Path, string Identity,
     double? Cpu, long? Memory, ProcessTrust Trust, double? DiskRead = null, double? NetworkReceive = null, double? NetworkSend = null, ProcessShape? Shape = null)
 {
+    internal int GroupCount { get; init; }
+    internal bool GroupChild { get; init; }
+    internal bool Offline { get; init; }
     internal ProcessAssessment Assessment => ProcessIdentity.Assess(this);
     internal string SignatureLabel => Assessment.SignatureApplicable ? Trust.Label : "不適用（核心物件）";
     internal string SignatureTone => Assessment.SignatureApplicable ? Trust.Tone : "Muted";

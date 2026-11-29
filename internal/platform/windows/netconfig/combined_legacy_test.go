@@ -85,7 +85,7 @@ func TestCombinedLegacyMacServicesPreserveExactScopedFragmentsAndReadback(t *tes
 	if script != files+"\n"+p.script || len(p.rules) != 2 {
 		t.Fatal("original ordered fragment or exact core suffix changed")
 	}
-	if p.rules[0].Program != `C:\USB-Link.exe` || p.rules[0].Local != "10.6.9.1" || p.rules[0].Peer != "10.6.9.2" || p.rules[1].Program != "System" || p.rules[1].Service != "LanmanServer" || p.rules[1].Ports != "445" {
+	if p.rules[0].Program != `C:\USB-Link.exe` || p.rules[0].Local != "10.6.9.1" || p.rules[0].Peer != "10.6.9.2" || p.rules[1].Program != "System" || p.rules[1].Service != "" || p.rules[1].Ports != "445" {
 		t.Fatal("program/peer/SMB scope changed", p.rules)
 	}
 	if !strings.Contains(files, "Suhang-USB-Phase2-"+token+"-FILES") || !strings.Contains(files, "Get-NetFirewallRule -ErrorAction Stop") || !strings.Contains(files, "-RemoteAddress '10.6.9.2'") || strings.Contains(script, "SetIpInterfaceEntry") {

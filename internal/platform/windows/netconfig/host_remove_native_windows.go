@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 	"strings"
 	"suhang/usbnet/internal/transport/usbaddress"
+	"suhang/usbnet/internal/transport/wintun"
 	"time"
 	"unsafe"
 )
@@ -35,7 +36,7 @@ func nativeHostRemovalAbsent(instance string) (bool, error) {
 	return nativeWintunRemovalAbsent(instance, usbaddress.HostGUID, usbaddress.HostName)
 }
 func nativeWintunRemovalAbsent(instance, guid, alias string) (bool, error) {
-	if !((strings.EqualFold(guid, usbaddress.HostGUID) && alias == usbaddress.HostName) || (strings.EqualFold(guid, retainedMacGUID) && alias == "USB Link")) {
+	if !((strings.EqualFold(guid, usbaddress.HostGUID) && alias == usbaddress.HostName) || (strings.EqualFold(guid, retainedMacGUID) && alias == "USB Link") || (strings.EqualFold(guid, wintun.VPNGUID) && alias == wintun.VPNName)) {
 		return false, fmt.Errorf("USB_HOST_NATIVE_EXPECTED_GUID_INVALID")
 	}
 	var table *windows.MibIfTable2

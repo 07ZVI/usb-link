@@ -15,8 +15,11 @@ namespace Suhang.Desktop;
 
 internal static class Icons
 {
-    public const string Laptop = "M5 5h14a1 1 0 0 1 1 1v10H4V6a1 1 0 0 1 1-1z M2 17h20l-2 3H4z M10 17h4";
-    public const string Tablet = "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M10 19h4";
+    public const string Laptop = "M4 5a1.5 1.5 0 0 1 1.5-1.5h13A1.5 1.5 0 0 1 20 5v10.5H4V5z M2 15.5h20v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1z";
+    public const string Tablet = "M2.5 6A2 2 0 0 1 4.5 4h15a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V6z M9.5 16.5h5";
+    public const string Keyboard = "M2.5 6.5A1.5 1.5 0 0 1 4 5h16a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-11z M6.5 9.2h.01 M10.2 9.2h.01 M13.8 9.2h.01 M17.5 9.2h.01 M6.5 12.6h.01 M10.2 12.6h.01 M13.8 12.6h.01 M17.5 12.6h.01 M8 15.8h8";
+    public const string Mouse = "M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6z M12 7.5v3.5";
+    public const string Drive = "M4 6.5A2 2 0 0 1 6 4.5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-11z M4 14.5h16 M8 17h.01 M11 17h.01";
     public const string Plug = "M9.5 3v4 M14.5 3v4 M7 7h10v4a5 5 0 0 1-10 0z M12 16v5";
     public const string Close = "M6 6l12 12 M18 6L6 18";
     public const string Copy = "M9.5 8.5h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z M15.5 5.5v-1a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1";
@@ -43,6 +46,15 @@ internal static class Icons
     public const string Usb = "M12 3v14 M12 17a2 2 0 1 0 0 4a2 2 0 1 0 0-4z M12 9l-4-2v3 M12 12l4-2 M8 5.5h-1.5v3H8z M15.5 8a1.3 1.3 0 1 0 0 2.6a1.3 1.3 0 1 0 0-2.6z";
     public const string Link = "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1";
     public const string Sun = "M12 7a5 5 0 1 1 0 10a5 5 0 1 1 0-10z M12 2.5v2 M12 19.5v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2.5 12h2 M19.5 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4";
+    public const string Key = "M15.5 4.5a4.5 4.5 0 1 1-3.9 6.7L5 17.8V20h2.5v-2H9.5v-2h2l1.8-1.8a4.5 4.5 0 0 1 2.2-9.7z M16.5 8a.8.8 0 1 0 0 1.6a.8.8 0 1 0 0-1.6z";
+    public const string Terminal = "M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5v-11z M7.5 9.5l3 2.5l-3 2.5 M12.5 14.5h4";
+    public const string Hash = "M9 4L7 20 M17 4l-2 16 M4.5 9.5h15.5 M3.5 14.5h15.5";
+    public const string Sliders = "M4 7h9 M17 7h3 M13 5v4 M4 12h3 M11 12h9 M7 10v4 M4 17h11 M19 17h1 M15 15v4";
+    public const string Command = "M7.5 4.5a2.5 2.5 0 1 0 2.5 2.5v10a2.5 2.5 0 1 0-2.5-2.5h9a2.5 2.5 0 1 0-2.5 2.5V7a2.5 2.5 0 1 0 2.5 2.5h-9z";
+    public const string ArrowRight = "M5 12h14 M13 6l6 6l-6 6";
+    public const string Image = "M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13z M8.5 8.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z M4.5 17l4.5-4.5l3.5 3.5l3-3l4 4";
+    public const string DuplicateImages = "M7.5 4.5h11A1.5 1.5 0 0 1 20 6v10.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 6 16.5V6a1.5 1.5 0 0 1 1.5-1.5z M4 8v10.5A1.5 1.5 0 0 0 5.5 20H16 M10.5 8.2a1 1 0 1 0 0 2a1 1 0 1 0 0-2z M6.5 15.5l3.5-3.5l2.8 2.8l2.2-2.2l3.5 3.5";
+    public const string Lock = "M6.5 11h11A1.5 1.5 0 0 1 19 12.5v6A1.5 1.5 0 0 1 17.5 20h-11A1.5 1.5 0 0 1 5 18.5v-6A1.5 1.5 0 0 1 6.5 11z M8.5 11V8a3.5 3.5 0 0 1 7 0v3";
 
     // Path data stays immutable; views, strokes and theme bindings remain per icon.
     static readonly Dictionary<string, Geometry> geometry = new(StringComparer.Ordinal);
@@ -55,10 +67,10 @@ internal static class Icons
     // different geometry bounds to the full icon square.
     public static Control Fixed(string data, double size, string brushKey)
     {
-        var canvas = new Canvas { Width = 24, Height = 24 };
-        canvas.Children.Add(new Path { Data = SharedGeometry(data), StrokeThickness = 1.7,
+        var canvas = new Canvas { Width = 24, Height = 24, UseLayoutRounding = true };
+        canvas.Children.Add(new Path { Data = SharedGeometry(data), StrokeThickness = 1.8,
             StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round }.Res(Shape.StrokeProperty, brushKey));
-        return new Viewbox { Width = size, Height = size, Child = canvas };
+        return new Viewbox { Width = size, Height = size, UseLayoutRounding = true, Child = canvas };
     }
     public static Control Make(string data, double size, string brushKey, double stroke = 1.6)
     {
@@ -67,7 +79,7 @@ internal static class Icons
             Data = SharedGeometry(data), StrokeThickness = stroke,
             StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round, Stretch = Stretch.Uniform,
         }.Res(Shape.StrokeProperty, brushKey);
-        return new Viewbox { Width = size, Height = size, Child = new Border { Width = 24, Height = 24, Child = path, Padding = new Thickness(0) } };
+        return new Viewbox { Width = size, Height = size, UseLayoutRounding = true, Child = new Border { Width = 24, Height = 24, UseLayoutRounding = true, Child = path, Padding = new Thickness(0) } };
     }
 }
 

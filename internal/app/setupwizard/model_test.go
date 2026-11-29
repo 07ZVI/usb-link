@@ -49,3 +49,17 @@ func TestOnlySelectedOptionalComponentsArePrepared(t *testing.T) {
 		}
 	}
 }
+func TestRememberedComponentChoicesDoNotCarryConsent(t *testing.T) {
+	for _, saved := range []Options{{}, {IPad: true}, {MacTools: true}, {IPad: true, MacTools: true}} {
+		m := Model{Options: optionsFromSelectionMask(uint64(saved.selectionMask()))}
+		if m.Options != saved {
+			t.Fatalf("component options changed: saved=%+v loaded=%+v", saved, m.Options)
+		}
+		if m.Accepted || !m.Next() || m.Page != License || m.Next() {
+			t.Fatal("restored component choices bypassed the license page")
+		}
+	}
+	if got := optionsFromSelectionMask(4); got != (Options{}) {
+		t.Fatalf("unknown selection bits were accepted: %+v", got)
+	}
+}

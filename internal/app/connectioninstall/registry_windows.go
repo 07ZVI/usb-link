@@ -246,17 +246,10 @@ func removeInstalledFiles(path string) (bool, error) {
 	if e = registry.DeleteKey(registry.LOCAL_MACHINE, uninstallKey); e != nil && e != windows.ERROR_FILE_NOT_FOUND {
 		return reboot, e
 	}
-	// Keep the root marker when unknown data remains, so a later install does
-	// not take over unrecognized contents. No recursive directory deletion.
-	remaining, _ := os.ReadDir(root)
-	onlyMarker := len(remaining) == 1 && strings.EqualFold(remaining[0].Name(), "product-id.txt")
-	if onlyMarker && !reboot {
-		if e = os.Remove(filepath.Join(root, "product-id.txt")); e != nil {
-			return reboot, e
-		}
-		os.Remove(root)
+	if !reboot {
+		return false, removeUninstalledRoot(root)
 	}
-	return reboot, nil
+	return true, nil
 }
 
 func removeExactRegistration(exe string) error {

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
@@ -86,7 +87,7 @@ var appWindowProc = windows.NewCallback(func(hwnd uintptr, message uint32, wpara
 			}
 			switch uint16(wparam) {
 			case 104:
-				if w.modern != nil && w.modern.show("native-command") {
+				if w.queueDesktopOpen("native-command") {
 					return 0
 				}
 				appUser.NewProc("ShowWindow").Call(hwnd, 9)
@@ -125,7 +126,7 @@ var appWindowProc = windows.NewCallback(func(hwnd uintptr, message uint32, wpara
 				return 0
 			}
 			if uint32(lparam) == 0x202 || uint32(lparam) == 0x203 {
-				if w.modern != nil && w.modern.show("tray-click") {
+				if w.queueDesktopOpen("tray-click") {
 					return 0
 				}
 				appUser.NewProc("ShowWindow").Call(hwnd, 9)
@@ -159,6 +160,12 @@ var appWindowProc = windows.NewCallback(func(hwnd uintptr, message uint32, wpara
 		case 0x8004: // Exit path: delete the icon on this thread, then acknowledge.
 			w.removeTray()
 			return 0
+		case 0x8006: // Desktop launch failed; display the native fallback.
+			if !w.stopping && w.ctx.Err() == nil {
+				appUser.NewProc("ShowWindow").Call(hwnd, 9)
+				appUser.NewProc("SetForegroundWindow").Call(hwnd)
+			}
+			return 0
 		case 0x8001:
 			w.removeTray()
 			appUser.NewProc("DestroyWindow").Call(hwnd)
@@ -173,6 +180,40 @@ var appWindowProc = windows.NewCallback(func(hwnd uintptr, message uint32, wpara
 	v, _, _ := appUser.NewProc("DefWindowProcW").Call(hwnd, uintptr(message), wparam, lparam)
 	return v
 })
+
+func (w *appWindow) queueDesktopOpen(reason string) bool {
+	if w.modern == nil {
+		return false
+	}
+	select {
+	case w.modern.openRequests <- desktopShowRequest{reason: reason, started: time.Now()}:
+	default:
+	}
+	return true
+}
+
+func (w *appWindow) runDesktopOpener(prewarm bool) {
+	u := w.modern
+	var warm <-chan time.Time
+	if prewarm {
+		timer := time.NewTimer(1500 * time.Millisecond)
+		defer timer.Stop()
+		warm = timer.C
+	}
+	for {
+		select {
+		case <-u.lifetime.Done():
+			return
+		case <-warm:
+			warm = nil
+			u.show("prewarm")
+		case request := <-u.openRequests:
+			if !u.openDesktop(request) && u.lifetime.Err() == nil {
+				appUser.NewProc("PostMessageW").Call(w.hwnd, 0x8006, 0, 0)
+			}
+		}
+	}
+}
 
 func appSetText(hwnd uintptr, text string) {
 	p, _ := windows.UTF16PtrFromString(text)
@@ -447,10 +488,11 @@ func startApplicationUI(ctx context.Context, s *applicationState, cancel context
 		if desktopLauncher != nil {
 			uiCtx, endUI := context.WithCancel(context.Background())
 			appWindows.Lock()
-			w.modern = &modernUI{ctx: ctx, lifetime: uiCtx, endUI: endUI, state: s, cancel: cancel, refresh: make(chan struct{}, 1)}
+			w.modern = &modernUI{ctx: ctx, lifetime: uiCtx, endUI: endUI, state: s, cancel: cancel, refresh: make(chan struct{}, 1), openRequests: make(chan desktopShowRequest, 1)}
 			appWindows.Unlock()
 			defer func() { w.removeTray(); w.modern.close() }()
 			go w.modern.run()
+			go w.runDesktopOpener(s.Minimized)
 			if s.Minimized || w.modern.show("connection-window-start") || ctx.Err() != nil {
 				show = 0
 			}

@@ -3,6 +3,7 @@ package ipadncm
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,9 +55,24 @@ func TestSimplifiedDefaultCannotPairOrApplyRetiredPolicy(t *testing.T) {
 		}
 	}
 	fn := unpairedSourceFunction(t, "../launcher/inspect_windows.go", "inspect")
-	first, ok := fn.Body.List[0].(*ast.IfStmt)
-	if !ok || unpairedCalls(first)["applicationConsent"] == 0 {
+	first, ok := fn.Body.List[0].(*ast.AssignStmt)
+	if !ok || unpairedCalls(first)["applicationConsent"] == 0 || len(fn.Body.List) < 4 {
 		t.Fatal("fresh actual consent must precede preparation")
+	}
+	driver, ok := fn.Body.List[1].(*ast.IfStmt)
+	if !ok || unpairedCalls(driver.Cond)["prepareIPadMediaDriver"] == 0 || unpairedCalls(driver.Body)["applicationConsent"] == 0 {
+		t.Fatal("standalone media-driver preparation must renegotiate network consent")
+	}
+	gate, ok := fn.Body.List[2].(*ast.IfStmt)
+	if !ok || gate.Else != nil || len(gate.Body.List) == 0 {
+		t.Fatal("missing network authorization gate after driver preparation")
+	}
+	negation, ok := gate.Cond.(*ast.UnaryExpr)
+	if !ok || negation.Op != token.NOT || len(first.Lhs) != 1 || !sameSourceIdentifier(first.Lhs[0], negation.X) {
+		t.Fatal("network authorization result must gate preparation")
+	}
+	if _, ok := gate.Body.List[len(gate.Body.List)-1].(*ast.ReturnStmt); !ok || unpairedCalls(fn.Body.List[3])["prepare"] == 0 {
+		t.Fatal("normal network preparation must follow the rejecting authorization gate")
 	}
 	mode := unpairedCalls(unpairedSourceFunction(t, "../launcher/inspect_windows.go", "executeMode"))
 	if mode["RunSelectedNetworkOnlyAppleControl"] == 0 {
@@ -66,6 +82,12 @@ func TestSimplifiedDefaultCannotPairOrApplyRetiredPolicy(t *testing.T) {
 	if publicMode["RunNetworkOnlyAppleControl"] == 0 || publicMode["RestoreLocalNCMDirect"] == 0 || publicMode["RestoreLocalNCMDirect"] >= publicMode["RunNetworkOnlyAppleControl"] || publicMode["runWithSelectedControlLease"] != 0 {
 		t.Fatal("public selection must recover only and delegate to ordinary mode control")
 	}
+}
+
+func sameSourceIdentifier(a, b ast.Expr) bool {
+	x, firstOK := a.(*ast.Ident)
+	y, secondOK := b.(*ast.Ident)
+	return firstOK && secondOK && x.Name == y.Name
 }
 func TestLegacyMigrationCannotTouchGroupingOrCreateNewPolicy(t *testing.T) {
 	fn := unpairedSourceFunction(t, "simplified_network_windows.go", "migrateLegacyIPadIsolation")

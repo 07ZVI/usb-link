@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -24,8 +25,8 @@ public sealed partial class Dashboard
     bool SMBPasswordChanged => smbPassword.Text is { Length: > 0 } text && text != smbSavedPassword;
     void OpenSMBManager()
     {
-        if (smbAccountWindow != null) { smbAccountWindow.Activate(); return; }
-        smbAccountWindow = NewPage("share", "SMB 共享", 600, 480);
+        if (smbAccountWindow != null) { smbAccountWindow.Activate(); RequestSMBAccount("native-smb-account-read"); RequestShareFolders("share-folders-refresh"); return; }
+        smbAccountWindow = NewPage("share", "SMB 共享", 600, 480, keepAlive: true);
         shareFoldersWindow = smbAccountWindow;
         var account = BuildSMBAccountPanel(); var guest = BuildSMBGuestPanel(); var folders = BuildShareFoldersPanel(); var repair = BuildSMBRepairPanel();
         // Address banner across the top; the folders are the page's main column, account and guest a side column.
@@ -40,9 +41,11 @@ public sealed partial class Dashboard
             columns.RowDefinitions = new RowDefinitions(wide ? "Auto" : "Auto,Auto");
             Grid.SetColumn(side, wide ? 1 : 0); Grid.SetRow(side, wide ? 0 : 1);
         }
-        var scroll = new ScrollViewer { Content = Column(Scale.Gutter, BuildSMBAddressCard(), columns), HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        var contentStack = Column(Scale.Gutter, BuildSMBAddressCard(), columns);
+        contentStack.Margin = new Thickness(0, 0, 0, Scale.Medium);
+        var scroll = new ScrollViewer { Content = contentStack, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         Arrange(0); scroll.SizeChanged += (_, e) => { if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > .5) Arrange(e.NewSize.Width); };
-        smbAccountWindow.Content = AppWindow.Page(AppWindow.Hero("OrbShare", "SMB 共享", "讓 Mac 與 iPad 透過網路讀取這台電腦上的資料夾。", smbRefresh), scroll);
+        smbAccountWindow.Content = AppWindow.Page(AppWindow.Header("SMB 共享", "讓 Mac 與 iPad 透過 USB 專線高速讀寫這台電腦上的資料夾。", smbRefresh), scroll);
         smbAccountWindow.Closed += (_, _) => {
             smbAccountTimer?.Stop(); smbAccountTimer = null; smbPendingID = smbPendingAction = smbPasswordPurpose = ""; smbAccountBusy = false;
             ClearNewSMBPassword(); smbAccountWindow!.Content = null; Detach(shareToggle); Detach(shareStatus); smbAccountWindow = null; smbAccountActions.Clear();
@@ -56,24 +59,36 @@ public sealed partial class Dashboard
     Control BuildSMBAddressCard()
     {
         var address = Label(ShareUrl, Scale.Title1, FontWeight.Bold);
-        address.LetterSpacing = -.5;
-        Control Step(string device, string how) => new Border
+        address.FontFamily = new FontFamily(Palette.MonoStack);
+        address.LetterSpacing = -.4;
+        var addressBadge = new Border
         {
-            CornerRadius = new CornerRadius(Scale.PillRadius), Padding = new Thickness(Scale.Small + 2, 3),
-            Child = Row(Scale.Snug, Label(device, Scale.Callout, FontWeight.SemiBold), Label(how, Scale.Callout, key: "Muted")),
-        }.Res(Border.BackgroundProperty, "IdleSoft");
-        var steps = Row(Scale.Small, Step("Mac", "Finder ⌘K"), Step("iPad", "檔案 › 連接伺服器"));
-        var text = Column(Scale.Snug, Label("連線位址", Scale.Callout, FontWeight.Medium, "Muted"), address, WithMargin(steps, new Thickness(0, Scale.Tight, 0, 0)));
+            CornerRadius = new CornerRadius(Scale.ControlRadius), Padding = new Thickness(8, 2), HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = new Cursor(StandardCursorType.Hand), Background = Brushes.Transparent,
+            Child = Row(8, address, Icons.Make(Icons.Copy, 14, "Subtle"))
+        };
+        addressBadge.PointerEntered += (_, _) => addressBadge.Res(Border.BackgroundProperty, "HoverTint");
+        addressBadge.PointerExited += (_, _) => addressBadge.Background = Brushes.Transparent;
+        addressBadge.PointerPressed += (_, e) => { if (e.GetCurrentPoint(addressBadge).Properties.IsLeftButtonPressed) { Copy(ShareUrl, "共享地址"); e.Handled = true; } };
+        ToolTip.SetTip(addressBadge, "點擊複製共享伺服器位址");
+
+        Control Step(string icon, string device, string how) => new Border
+        {
+            CornerRadius = new CornerRadius(Scale.PillRadius), Padding = new Thickness(Scale.Small + 2, 3), BorderThickness = new Thickness(1),
+            Child = Row(Scale.Snug, Icons.Make(icon, 13, "Accent"), Label(device, Scale.Callout, FontWeight.SemiBold), Label(how, Scale.Callout, key: "Muted")),
+        }.Res(Border.BackgroundProperty, "Field").Res(Border.BorderBrushProperty, "Stroke");
+        var steps = Row(Scale.Small, Step(Icons.Laptop, "Mac", "Finder ⌘K"), Step(Icons.Tablet, "iPad", "檔案 › 連接伺服器"));
+        var text = Column(Scale.Tight, Label("USB 專線共享位址", Scale.Callout, FontWeight.Medium, "Muted"), addressBadge, WithMargin(steps, new Thickness(0, Scale.Tight, 0, 0)));
         ToolTip.SetTip(text, "在 Mac 的 Finder 或 iPad 的「檔案」連線到這個位址，再以專用帳戶登入；也可讓訪客免密碼連線。");
         var copy = Action("複製位址", () => Copy(ShareUrl, "共享地址"), Icons.Copy, primary: true);
         // The on/off switch moved here from the overview: the banner states whether sharing runs and where to dial.
         Detach(shareToggle); Detach(shareStatus);
-        var power = Column(Scale.Tight, shareToggle, shareStatus);
-        shareToggle.HorizontalAlignment = HorizontalAlignment.Right; shareStatus.HorizontalAlignment = HorizontalAlignment.Right;
-        var actions = Row(Scale.Large, power, copy);
-        var row = Columns("Auto,*,Auto", IconTile.Solid(Icons.Link, "Accent", 44), text, actions);
+        var power = SubCard(Row(Scale.Small, Column(2, Label("共享總開關", Scale.Caption, FontWeight.SemiBold), shareStatus), shareToggle), new Thickness(12, 6));
+        shareStatus.HorizontalAlignment = HorizontalAlignment.Left;
+        var actions = Row(Scale.Medium, power, copy);
+        var row = Columns("Auto,*,Auto", IconTile.Solid(Icons.Folder, "TileTeal", 44), text, actions);
         row.ColumnSpacing = Scale.Regular; foreach (var c in row.Children) c.VerticalAlignment = VerticalAlignment.Center;
-        return Card(row, new Thickness(Scale.XLarge, Scale.Large));
+        return Card(row, new Thickness(Scale.Large, Scale.Regular));
     }
     static void Detach(Control c) { if (c.Parent is Panel panel) panel.Children.Remove(c); else if (c.Parent is Decorator d) d.Child = null; }
     Control BuildSMBAccountPanel()
@@ -92,10 +107,10 @@ public sealed partial class Dashboard
         smbShowNewPassword.IsCheckedChanged += (_, _) => {
             var show = smbShowNewPassword.IsChecked == true;
             smbPassword.PasswordChar = smbConfirmPassword.PasswordChar = show ? '\0' : '●';
-            if (show && smbAccountExists && smbPassword.Text == "" && !smbAccountBusy) RequestSMBAccount("native-smb-account-read", purpose: "view");
+            if (show && smbAccountExists && string.IsNullOrEmpty(smbPassword.Text) && !smbAccountBusy) RequestSMBAccount("native-smb-account-read", purpose: "view");
         };
-        Button AccountAction(string text, Action click, bool primary = false) { var b = Action(text, click, primary: primary); smbAccountActions.Add(b); return b; }
-        smbRefresh = AccountAction("重新整理", () => RequestSMBAccount("native-smb-account-read"));
+        Button AccountAction(string text, Action click, string? icon = null, bool primary = false) { var b = Action(text, click, icon, primary: primary); smbAccountActions.Add(b); return b; }
+        smbRefresh = AccountAction("重新整理", () => { RequestSMBAccount("native-smb-account-read"); RequestShareFolders("share-folders-refresh"); }, Icons.Retry);
         var generate = AccountAction("生成密碼", () => { var password = "Usb!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant(); smbPassword.Text = smbConfirmPassword.Text = password; });
         smbCreate = AccountAction("保存帳戶", SaveSMBAccountForm, primary: true);
         smbConfirmationRow = Field("確認新密碼", smbConfirmPassword);
@@ -105,7 +120,7 @@ public sealed partial class Dashboard
             else SetNotice("請先勾選「顯示密碼」或輸入新密碼後再複製。");
         });
         var names = Column(12, Field("使用者名稱", smbAccountName), Field("密碼", smbPassword));
-        smbPasswordEditor = Column(12, names, smbConfirmationRow, Row(12, smbShowNewPassword, generate, copyPwd), smbPasswordHint);
+        smbPasswordEditor = Column(12, names, smbConfirmationRow, Row(8, smbShowNewPassword, generate, copyPwd), smbPasswordHint);
         smbAccountActions.AddRange(new Control[] { smbAccountName, smbPassword, smbConfirmPassword, smbShowNewPassword });
         var save = Column(8, smbAccountProblem, smbCreate); smbCreate.HorizontalAlignment = HorizontalAlignment.Right;
         return Section.Make("帳戶與密碼", "Mac 與 iPad 以這個專用帳戶登入。名稱與密碼會一起保存。", Column(12, smbPasswordEditor, save), status: smbAccountStatus);
@@ -132,7 +147,7 @@ public sealed partial class Dashboard
         var password = smbPassword.Text ?? ""; var confirmation = smbConfirmPassword.Text ?? "";
         var passwordValid = smbAccountExists && !SMBPasswordChanged || ValidSMBPassword(password) && password == confirmation;
         smbCreate.IsEnabled = smbAccountLoaded && !smbAccountBusy && ValidSMBName(smbAccountName.Text ?? "") && passwordValid && (!smbAccountExists || smbAccountName.Text != smbSavedAccountName || SMBPasswordChanged);
-        smbPasswordHint.Text = !ValidSMBName(smbAccountName.Text ?? "") ? "名稱需為 1–20 個字元，不能包含網域、路徑或 Windows 禁用符號。" : SMBPasswordChanged && confirmation != "" && password != confirmation ? "兩次密碼不一致。" : SMBPasswordChanged && password != "" && !ValidSMBPassword(password) ? "密碼至少 8 個字元。" : "修改後，請在 Mac 與 iPad 更新登入資訊；iPad 切換帳戶前請先在「檔案」彈出此伺服器。";
+        smbPasswordHint.Text = !ValidSMBName(smbAccountName.Text ?? "") ? "名稱需為 1–20 個字元，不能包含網域、路徑或 Windows 禁用符號。" : SMBPasswordChanged && confirmation != "" && password != confirmation ? "兩次密碼不一致。" : SMBPasswordChanged && password != "" && !ValidSMBPassword(password) ? "密碼至少 8 個字元。" : smbAccountExists ? "修改後，請在 Mac 與 iPad 更新登入資訊；iPad 切換帳戶前請先在「檔案」彈出此伺服器。" : "首次使用請保存帳戶，並開啟上方的共享開關，再從 Mac 或 iPad 登入。";
     }
     void HideSMBPassword() { smbShowNewPassword.IsChecked = false; smbPassword.PasswordChar = smbConfirmPassword.PasswordChar = '●'; }
     void ClearNewSMBPassword() { smbSavedPassword = ""; smbSettingPassword = true; smbPassword.Text = ""; smbSettingPassword = false; smbConfirmPassword.Text = ""; HideSMBPassword(); }
@@ -141,7 +156,8 @@ public sealed partial class Dashboard
         if (smbAccountWindow == null || smbAccountBusy || preview) return;
         smbPendingID = Guid.NewGuid().ToString("N"); smbPendingAction = action; smbPasswordPurpose = purpose; smbAccountBusy = true;
         if (purpose == "") HideSMBPassword();
-        smbAccountProblem.Show("Busy", action == "native-smb-account-read" ? "正在讀取帳戶…" : "正在保存 Windows 設定…"); UpdateSMBControls();
+        if (!smbAccountLoaded) smbAccountProblem.Show("Busy", action == "native-smb-account-read" ? "正在讀取帳戶…" : "正在保存 Windows 設定…");
+        UpdateSMBControls();
         smbAccountTimer?.Stop(); var id = smbPendingID; var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) }; smbAccountTimer = timer;
         timer.Tick += (_, _) => { timer.Stop(); if (smbPendingID == id) FailSMBAccountRequest("等待 Windows 回覆逾時。請重新整理核對狀態；不要重複保存。", action); }; timer.Start();
         ShareRequest(new { action, id, password, username, remember = purpose != "" });

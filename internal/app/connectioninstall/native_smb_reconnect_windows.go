@@ -111,6 +111,15 @@ func checkNativeSMBVolumes(ctx context.Context, tracker smbReconnectTracker, rec
 	if err != nil {
 		return 0, err
 	}
+	if config.DisablePending {
+		tracker.observe(nil)
+		nativeSMBOperationMu.Lock()
+		defer nativeSMBOperationMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return 0, resumeNativeSMBDisableLocked()
+	}
 	eligible := map[string]bool{}
 	for _, s := range config.Shares {
 		if fileshare.IsVolumePath(s.Path) {
@@ -168,6 +177,9 @@ func restoreReconnectedSMBVolume(ctx context.Context, cat *fileshare.Catalog, id
 	if err != nil {
 		return err
 	}
+	if config.DisablePending {
+		return nil
+	}
 	var receipt *nativeSMBShare
 	for _, s := range config.Shares {
 		if s.ID == id {
@@ -211,6 +223,9 @@ func restoreReconnectedSMBVolume(ctx context.Context, cat *fileshare.Catalog, id
 		}
 		if rc != 2310 {
 			return fmt.Errorf("NATIVE_SMB_QUERY_FAILED: %d", rc)
+		}
+		if e = ensureNativeSMBUSBPermissions(); e != nil {
+			return fmt.Errorf("NATIVE_SMB_USB_PERMISSIONS_UNCONFIRMED: %w", e)
 		}
 		sids := []string{s.SID}
 		if s.GuestSID != "" {

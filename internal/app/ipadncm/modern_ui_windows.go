@@ -20,6 +20,7 @@ import (
 	"suhang/usbnet/internal/app/startuptelemetry"
 	"suhang/usbnet/internal/app/uistartup"
 	"suhang/usbnet/internal/buildinfo"
+	"suhang/usbnet/internal/contracts/coreipc"
 	"suhang/usbnet/internal/contracts/desktopipc"
 	"suhang/usbnet/internal/dependencies"
 	"suhang/usbnet/internal/diagnostics/throughput"
@@ -41,13 +42,16 @@ func SetDesktopLauncher(f func() (string, error)) { desktopLauncher = f }
 
 type modernUI struct {
 	mu                                          sync.Mutex
+	launchMu                                    sync.Mutex
+	closing                                     atomic.Bool
 	ctx                                         context.Context
 	state                                       *applicationState
 	cancel                                      context.CancelFunc
 	cmd                                         *exec.Cmd
 	input                                       io.WriteCloser
 	messages                                    chan any
-	showRequests                                chan struct{}
+	showRequests                                chan desktopShowRequest
+	openRequests                                chan desktopShowRequest
 	notice                                      string
 	startupBusy                                 bool
 	startupRequested                            bool
@@ -66,47 +70,72 @@ type modernUI struct {
 	exitUntil                                   atomic.Int64
 }
 
+type desktopShowRequest struct {
+	reason  string
+	id      string
+	started time.Time
+}
+
 func (u *modernUI) show(reason string) bool {
-	started := time.Now()
+	return u.openDesktop(desktopShowRequest{reason: reason, started: time.Now()})
+}
+
+func (u *modernUI) openDesktop(open desktopShowRequest) bool {
+	started, reason := open.started, open.reason
 	var nonce [16]byte
 	request := ""
 	if _, err := rand.Read(nonce[:]); err == nil {
 		request = hex.EncodeToString(nonce[:])
 	}
+	open.id = request
 	recordDesktopOpenTiming(request, "show-request", started)
 	recordUIEvent(reason, "show-request", 0)
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.ctx.Err() != nil || desktopLauncher == nil {
+	u.launchMu.Lock()
+	defer u.launchMu.Unlock()
+	if u.ctx.Err() != nil || u.lifetime.Err() != nil || u.closing.Load() || desktopLauncher == nil {
 		return false
 	}
+	u.mu.Lock()
 	if u.cmd != nil {
-		select {
-		case u.showRequests <- struct{}{}:
-			recordDesktopOpenTiming(request, "existing-renderer-show-queued", started)
-		default:
+		if reason != "prewarm" {
+			select {
+			case u.showRequests <- open:
+				recordDesktopOpenTiming(request, "existing-renderer-show-queued", started)
+			default:
+			}
+			u.requestRefresh()
 		}
-		u.requestRefresh()
+		u.mu.Unlock()
 		return true
 	}
+	u.mu.Unlock()
 	path, e := desktopLauncher()
 	if e != nil {
-		u.notice = "新介面驗證失敗，已使用備用視窗。"
+		u.setNotice("新介面驗證失敗，已使用備用視窗。")
 		return false
 	}
 	recordDesktopOpenTiming(request, "payload-verified", started)
 	runtimeRoot, runtimeError := dependencies.Ensure(u.lifetime, "dotnet")
 	if runtimeError != nil {
-		u.notice = runtimeError.Error()
+		u.setNotice(runtimeError.Error())
 		return false
 	}
-	cmd := exec.CommandContext(u.lifetime, path)
+	hidden := reason == "prewarm" || reason == "tray-click" || reason == "native-command"
+	var args []string
+	if hidden {
+		args = append(args, "--start-hidden")
+	}
+	cmd := exec.CommandContext(u.lifetime, path, args...)
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(entry), "DOTNET_ROOT=") && !strings.HasPrefix(strings.ToUpper(entry), "DOTNET_ROOT_X64=") {
+		upper := strings.ToUpper(entry)
+		if !strings.HasPrefix(upper, "DOTNET_ROOT=") && !strings.HasPrefix(upper, "DOTNET_ROOT_X64=") && !strings.HasPrefix(upper, "USBLINK_LAUNCHER_EXE=") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
 	cmd.Env = append(cmd.Env, "DOTNET_ROOT="+runtimeRoot, "DOTNET_ROOT_X64="+runtimeRoot)
+	if selfExe, err := os.Executable(); err == nil && selfExe != "" {
+		cmd.Env = append(cmd.Env, "USBLINK_LAUNCHER_EXE="+selfExe)
+	}
 	cmd.Dir = filepath.Dir(path)
 	stderr := &desktopErrorBuffer{}
 	cmd.Stderr = stderr
@@ -127,25 +156,35 @@ func (u *modernUI) show(reason string) bool {
 	}
 	recordUIEvent(reason, "renderer-started", cmd.Process.Pid)
 	recordDesktopOpenTiming(request, "renderer-started", started)
+	u.mu.Lock()
 	u.cmd, u.input = cmd, in
 	messages := make(chan any, 4)
 	u.messages = messages
-	showRequests := make(chan struct{}, 1)
+	showRequests := make(chan desktopShowRequest, 1)
 	u.showRequests = showRequests
 	childDone := make(chan struct{})
 	u.childDone = childDone
+	u.mu.Unlock()
 	if currentServiceUIProxy() == nil {
 		u.watchGateway()
 	}
 	ready := make(chan struct{}, 1)
+	var displayed sync.Map
+	sendShow := func(encoder *json.Encoder, activation desktopShowRequest) error {
+		if activation.id != "" {
+			displayed.Store(activation.id, activation)
+			time.AfterFunc(10*time.Second, func() { displayed.Delete(activation.id) })
+		}
+		return encoder.Encode(map[string]string{"event": "show", "request_id": activation.id})
+	}
 	go func() {
 		encoder := json.NewEncoder(in)
 		for {
 			// Tray activation is coalesced separately so status traffic cannot
 			// fill its slot or leave a click silently dropped.
 			select {
-			case <-showRequests:
-				if encoder.Encode(map[string]string{"event": "show"}) != nil {
+			case activation := <-showRequests:
+				if sendShow(encoder, activation) != nil {
 					return
 				}
 				continue
@@ -154,8 +193,8 @@ func (u *modernUI) show(reason string) bool {
 			select {
 			case <-childDone:
 				return
-			case <-showRequests:
-				if encoder.Encode(map[string]string{"event": "show"}) != nil {
+			case activation := <-showRequests:
+				if sendShow(encoder, activation) != nil {
 					return
 				}
 			case m := <-messages:
@@ -167,7 +206,7 @@ func (u *modernUI) show(reason string) bool {
 	}()
 	go func() {
 		scanner := bufio.NewScanner(out)
-		scanner.Buffer(make([]byte, 4096), 32768)
+		scanner.Buffer(make([]byte, 4096), coreipc.MaxMessage)
 		for scanner.Scan() {
 			var v desktopRequest
 			if json.Unmarshal(scanner.Bytes(), &v) == nil {
@@ -185,11 +224,20 @@ func (u *modernUI) show(reason string) bool {
 					}
 					continue
 				}
+				if v.Action == "window-shown" {
+					if activation, ok := displayed.LoadAndDelete(v.ID); ok {
+						open := activation.(desktopShowRequest)
+						recordDesktopOpenTiming(v.ID, "window-shown", open.started)
+						recordUIEvent(open.reason, "window-shown", cmd.Process.Pid)
+						u.requestRefresh()
+					}
+					continue
+				}
 				if v.Action == "update-notice-shown" {
 					acknowledgeUpdateNotice(u, cmd.Process.Pid, v.ID)
 					continue
 				}
-				if !u.proxyAction(v) && !u.shareFoldersAction(v) && !u.gatewayAction(v) && !u.securityAction(v) && !u.opensshAction(v) {
+				if !u.proxyAction(v) && !u.shareFoldersAction(v) && !u.gatewayAction(v) && !u.securityAction(v) && !u.opensshAction(v) && !u.appNetworkAction(v) && !u.vpnAction(v) {
 					if handleLocalRemoteAction(u, v) {
 						continue
 					}
@@ -210,7 +258,6 @@ func (u *modernUI) show(reason string) bool {
 				r.DesktopError = fmt.Sprintf("DESKTOP_EXIT: %v: %s", waitErr, stderr.String())
 			})
 		}
-		close(childDone)
 		in.Close()
 		out.Close()
 		u.mu.Lock()
@@ -219,9 +266,13 @@ func (u *modernUI) show(reason string) bool {
 			u.input = nil
 		}
 		u.mu.Unlock()
+		close(childDone)
 	}()
 	select {
 	case <-ready:
+		if hidden && reason != "prewarm" {
+			showRequests <- open
+		}
 		u.requestRefresh()
 		if currentServiceUIProxy() == nil {
 			go u.replayGatewayRequests()
@@ -231,6 +282,7 @@ func (u *modernUI) show(reason string) bool {
 		return false
 	case <-time.After(10 * time.Second):
 		cmd.Process.Kill()
+		<-childDone
 		u.state.update(func(r *ApplicationResult) { r.DesktopError = "DESKTOP_READY_TIMEOUT" })
 		return false
 	}
@@ -551,6 +603,7 @@ func (b *desktopErrorBuffer) Write(p []byte) (int, error) {
 // Keep the renderer alive while network cleanup runs. Only the UI owner calls
 // close after cleanup; an unresponsive owned renderer has a bounded exit.
 func (u *modernUI) close() {
+	u.closing.Store(true)
 	u.mu.Lock()
 	done := u.childDone
 	startupDone := u.startupDone
@@ -573,6 +626,11 @@ func (u *modernUI) close() {
 		}
 	}
 	u.endUI()
+	u.launchMu.Lock()
+	u.launchMu.Unlock()
+	u.mu.Lock()
+	done = u.childDone
+	u.mu.Unlock()
 	// The login process is the registered owner of this exact child. Do not
 	// release that ownership while a renderer can still keep its old windows.
 	if done != nil {

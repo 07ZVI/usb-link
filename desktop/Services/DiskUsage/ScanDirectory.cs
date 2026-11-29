@@ -23,10 +23,20 @@ internal sealed class ScanDirectory
     }
     void Fold(DiskNode file) {
         var children=(DiskChildren)Node.Children;
-        if(aggregate==null) { aggregate=DiskNode.Aggregate(Node,0,0,0);aggregate.CategorySizes=new long[Enum.GetValues<FileCategory>().Length]; }
+        if(aggregate==null) {
+            aggregate=DiskNode.Aggregate(Node,0,0,0);
+            aggregate.CategorySizes=new long[Enum.GetValues<FileCategory>().Length];
+            aggregate.ExtensionStats=new(StringComparer.OrdinalIgnoreCase);
+        }
         else children.Remove(aggregate);
         aggregate.Size+=file.Size;aggregate.LogicalSize+=file.LogicalSize;aggregate.FileCount+=file.FileCount;
         aggregate.CategorySizes![(int)file.Category]+=file.Size;
+        var extKey=file.Extension.Length>0?file.Extension:"";
+        if(!aggregate.ExtensionStats!.TryGetValue(extKey,out var stat)&&aggregate.ExtensionStats.Count>=256)
+            extKey="*";
+        aggregate.ExtensionStats.TryGetValue(extKey,out stat);
+        aggregate.ExtensionStats[extKey]=(stat.Size+file.Size,stat.Count+file.FileCount,
+            file.LastWriteUtc>stat.LastWriteUtc?file.LastWriteUtc:stat.LastWriteUtc);
         if(file.LastWriteUtc>aggregate.LastWriteUtc)aggregate.LastWriteUtc=file.LastWriteUtc;
         children.Add(aggregate);
         file.Parent=null;

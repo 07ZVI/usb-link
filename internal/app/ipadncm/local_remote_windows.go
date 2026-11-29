@@ -2,6 +2,13 @@
 
 package ipadncm
 
+import "suhang/usbnet/internal/app/connectioninstall"
+
+func init() {
+	connectioninstall.RegisterLocalVPNDiagnostics(localVPNDiagnostics)
+	connectioninstall.RegisterLocalVPNTest(localVPNTestHandler())
+}
+
 var localDeveloperDebug *developerDebugController
 
 // Keep local inspection usable when protected initialization failed. No save,

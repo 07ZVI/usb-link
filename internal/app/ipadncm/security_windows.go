@@ -41,6 +41,9 @@ func securitySummary() string {
 	if securityStatus.USB.Code == "USB_UNEXPECTED_HID_INTERFACE" {
 		usb = "USB 出現 HID，已拒絕網路連線"
 	}
+	if securityStatus.USB.Code == securitypolicy.USBInventoryUnavailable {
+		usb = "Windows USB 裝置清單尚未確認（" + securityStatus.USB.Reason() + "）"
+	}
 	return firewall + " · " + usb + "；全機 HID 安裝攔截尚未啟用"
 }
 
@@ -64,11 +67,11 @@ func (a *ConnectionAuthorization) checkSecurity(root string) bool {
 	if ctx == nil {
 		ctx = connectionContext()
 	}
-	v := deviceguard.CheckUSB(ctx, root)
+	v := deviceguard.CheckUSBForAdmission(ctx, root)
 	a.securityMu.Lock()
 	a.Security = v
 	if !v.Admit {
-		a.securityFailure = v.Code
+		a.securityFailure = v.Reason()
 	}
 	a.securityMu.Unlock()
 	securityStatus.Lock()
@@ -109,7 +112,7 @@ func (a *ConnectionAuthorization) watchSecurity(root string) {
 		stop := func() {
 			a.securityMu.Lock()
 			if a.securityFailure == "" {
-				a.securityFailure = last.Code
+				a.securityFailure = last.Reason()
 				a.Security = last
 			}
 			a.securityMu.Unlock()
@@ -140,6 +143,15 @@ func (a *ConnectionAuthorization) SecurityFailure() string {
 	a.securityMu.Lock()
 	defer a.securityMu.Unlock()
 	return a.securityFailure
+}
+
+// Call after FinishSecurityAttempt has joined the live security watcher.
+func (a *ConnectionAuthorization) SecurityFailureAfterAttempt(initialAdmission bool) string {
+	reason := a.SecurityFailure()
+	if reason != "" && admissionInventoryRetryable(a.ConsentStatus, a.Security, a.promptShown, initialAdmission) {
+		return authorizationTransientError(reason)
+	}
+	return reason
 }
 
 func DeviceWatchDetails() any { return deviceguard.ChangeDiagnostics() }

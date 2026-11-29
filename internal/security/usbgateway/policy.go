@@ -22,6 +22,9 @@ type Specification struct {
 	NetworkOnlyLocalPort               bool
 	NetworkOnlyPeer                    string
 	NetworkOnlyBlock                   bool
+	appNetwork                         appNetworkScope
+	sshLock                            sshLockScope
+	vpn                                vpnScope
 }
 
 var sharedHostLUID atomic.Uint64

@@ -55,7 +55,7 @@ func PendingSMBUIReply(payload json.RawMessage) json.RawMessage {
 	if json.Unmarshal(payload, &v) != nil {
 		return nil
 	}
-	if securityDesktopAction(v.Action) || gatewayDesktopAction(v.Action) || opensshDesktopAction(v.Action) {
+	if securityDesktopAction(v.Action) || gatewayDesktopAction(v.Action) || opensshDesktopAction(v.Action) || appNetworkDesktopAction(v.Action) || vpnDesktopAction(v.Action) {
 		if validStartupDisplayRequestID(v.RequestID) {
 			event := desktopRequestResultEvent(v.Action)
 			if gatewayDesktopAction(v.Action) {
@@ -128,5 +128,5 @@ func ServiceSMBDesktopRead(ctx context.Context, payload json.RawMessage) (json.R
 }
 
 func localUIResultEvent(event string) bool {
-	return event == "smb-account" || event == "share-folders" || event == "security" || event == "gateway" || event == "openssh"
+	return event == "smb-account" || event == "share-folders" || event == "security" || event == "gateway" || event == "openssh" || event == "app-network" || event == "vpn"
 }

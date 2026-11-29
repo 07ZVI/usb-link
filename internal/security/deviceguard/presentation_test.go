@@ -91,3 +91,60 @@ func TestStorageAssociationUsesExactSubtreeNotModelOrVendor(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyInputDisplayKindStrictlyDistinguishesHID(t *testing.T) {
+	nodes := []securitypolicy.DeviceNode{
+		// Pure keyboard
+		{ID: `USB\VID_1234&PID_0001\kbd`, Name: "Custom Mech", Service: "usbccgp"},
+		{ID: `HID\VID_1234&PID_0001\1`, Parent: `USB\VID_1234&PID_0001\kbd`, Service: "kbdhid"},
+		// Pure mouse
+		{ID: `USB\VID_1234&PID_0002\ms`, Name: "Custom Sensor", Service: "usbccgp"},
+		{ID: `HID\VID_1234&PID_0002\1`, Parent: `USB\VID_1234&PID_0002\ms`, Service: "mouhid"},
+		// Composite gaming mouse: PROT_02 on MI_00 + aux kbdhid on MI_01
+		{ID: `USB\VID_1234&PID_0003\gms`, Name: "Gaming Device", Service: "usbccgp"},
+		{ID: `USB\VID_1234&PID_0003&MI_00\1`, Parent: `USB\VID_1234&PID_0003\gms`, CompatibleIDs: []string{`USB\CLASS_03&SUBCLASS_01&PROT_02`}, Service: "hidusb"},
+		{ID: `HID\VID_1234&PID_0003&MI_00\1`, Parent: `USB\VID_1234&PID_0003&MI_00\1`, Service: "mouhid"},
+		{ID: `USB\VID_1234&PID_0003&MI_01\1`, Parent: `USB\VID_1234&PID_0003\gms`, CompatibleIDs: []string{`USB\CLASS_03&SUBCLASS_00&PROT_00`}, Service: "hidusb"},
+		{ID: `HID\VID_1234&PID_0003&MI_01\1`, Parent: `USB\VID_1234&PID_0003&MI_01\1`, Service: "kbdhid"},
+		// Composite keyboard: PROT_01 on MI_00 + aux mouhid on MI_01
+		{ID: `USB\VID_1234&PID_0004\gkbd`, Name: "Pro Board", Service: "usbccgp"},
+		{ID: `USB\VID_1234&PID_0004&MI_00\1`, Parent: `USB\VID_1234&PID_0004\gkbd`, CompatibleIDs: []string{`USB\CLASS_03&SUBCLASS_01&PROT_01`}, Service: "hidusb"},
+		{ID: `HID\VID_1234&PID_0004&MI_00\1`, Parent: `USB\VID_1234&PID_0004&MI_00\1`, Service: "kbdhid"},
+		{ID: `USB\VID_1234&PID_0004&MI_01\1`, Parent: `USB\VID_1234&PID_0004\gkbd`, CompatibleIDs: []string{`USB\CLASS_03&SUBCLASS_00&PROT_00`}, Service: "hidusb"},
+		{ID: `HID\VID_1234&PID_0004&MI_01\1`, Parent: `USB\VID_1234&PID_0004&MI_01\1`, Service: "mouhid"},
+		// Name-disambiguated composite mouse (both boot protocols absent)
+		{ID: `USB\VID_1234&PID_0005\namedms`, Name: "Razer Viper V3", Service: "usbccgp"},
+		{ID: `HID\VID_1234&PID_0005\1`, Parent: `USB\VID_1234&PID_0005\namedms`, Service: "mouhid"},
+		{ID: `HID\VID_1234&PID_0005\2`, Parent: `USB\VID_1234&PID_0005\namedms`, Service: "kbdhid"},
+		// Truly ambiguous combo receiver
+		{ID: `USB\VID_1234&PID_0006\combo`, Name: "Wireless Receiver", Service: "usbccgp"},
+		{ID: `HID\VID_1234&PID_0006\1`, Parent: `USB\VID_1234&PID_0006\combo`, Service: "mouhid"},
+		{ID: `HID\VID_1234&PID_0006\2`, Parent: `USB\VID_1234&PID_0006\combo`, Service: "kbdhid"},
+	}
+	out, err := USBList(nodes, true)
+	if err != nil || len(out) != 6 {
+		t.Fatal(out, err)
+	}
+	byPID := map[string]securitypolicy.DeviceRecord{}
+	for _, d := range out {
+		byPID[d.PID] = d
+	}
+	if byPID["0001"].DisplayKind != "keyboard" {
+		t.Fatalf("pure keyboard got %q", byPID["0001"].DisplayKind)
+	}
+	if byPID["0002"].DisplayKind != "mouse" {
+		t.Fatalf("pure mouse got %q", byPID["0002"].DisplayKind)
+	}
+	if byPID["0003"].DisplayKind != "mouse" || !hasKind(byPID["0003"], securitypolicy.KindKeyboard) {
+		t.Fatalf("composite mouse got %q kinds=%v", byPID["0003"].DisplayKind, byPID["0003"].Kinds)
+	}
+	if byPID["0004"].DisplayKind != "keyboard" || !hasKind(byPID["0004"], securitypolicy.KindMouse) {
+		t.Fatalf("composite keyboard got %q kinds=%v", byPID["0004"].DisplayKind, byPID["0004"].Kinds)
+	}
+	if byPID["0005"].DisplayKind != "mouse" {
+		t.Fatalf("named composite mouse got %q", byPID["0005"].DisplayKind)
+	}
+	if byPID["0006"].DisplayKind != "" {
+		t.Fatalf("ambiguous combo receiver should stay empty, got %q", byPID["0006"].DisplayKind)
+	}
+}

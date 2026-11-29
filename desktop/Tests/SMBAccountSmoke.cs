@@ -29,6 +29,8 @@ public sealed partial class Dashboard
         if(smbAccountName.ContextMenu==null||smbPassword.ContextMenu==null)throw new InvalidOperationException("text copy unavailable");
         if(smbCreate.IsEnabled)throw new InvalidOperationException("unchanged account form");
         smbAccountName.Text="Simple";UpdateSMBControls();if(!smbCreate.IsEnabled)throw new InvalidOperationException("name-only save disabled");
+        smbPassword.Text=null;smbShowNewPassword.IsChecked=true;if(!string.IsNullOrEmpty(smbPassword.Text))throw new InvalidOperationException("initial null password box must allow reveal");
+        HideSMBPassword();smbPassword.Text="";
         smbPendingID="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";smbPendingAction="native-smb-account-read";smbPasswordPurpose="view";smbAccountBusy=true;
         using var stale=JsonDocument.Parse("""{"action":"native-smb-account-read","request_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","account":{"exists":true,"local_name":"Old","password":"Stale!123"}}""");UpdateSMBAccount(stale.RootElement);
         if(!smbAccountBusy||smbPassword.Text!="")throw new InvalidOperationException("stale reveal");

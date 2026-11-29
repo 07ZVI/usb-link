@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -79,7 +80,12 @@ func (f *lifecycleFixture) Start(InstallationTransaction) error {
 	f.bound = "new"
 	return nil
 }
-func (f *lifecycleFixture) AwaitAcceptance(context.Context, InstallationTransaction) error {
+func (f *lifecycleFixture) AwaitAcceptance(_ context.Context, _ InstallationTransaction, resumed bool) error {
+	if resumed {
+		if e := f.call("resume-accept"); e != nil {
+			return e
+		}
+	}
 	if e := f.call("accept"); e != nil {
 		return e
 	}
@@ -167,6 +173,30 @@ func TestInstallationSuccessLeavesOneCurrentImage(t *testing.T) {
 		t.Fatalf("%q", b)
 	}
 }
+
+func TestInstallationFailedQuiescingRecordDoesNotTouchPreviousCore(t *testing.T) {
+	f, x := installationFixture(t)
+	f.fail = "save:quiescing"
+	got, err := ExecuteInstallation(context.Background(), x, f)
+	if err == nil || got.Phase != InstallStaged || f.quiesced || f.restored || f.bound != "old" {
+		t.Fatalf("old core changed after intent write failed: %v, %s, %+v", err, got.Phase, f)
+	}
+}
+
+func TestInstallationFailedAcceptanceRecordPreservesRunningCandidate(t *testing.T) {
+	f, x := installationFixture(t)
+	f.fail = "save:accepted"
+	got, err := ExecuteInstallation(context.Background(), x, f)
+	if err == nil || got.Phase != InstallStarted || f.saved.Phase != InstallStarted || f.restored || f.bound != "new" || !f.accepted {
+		t.Fatalf("accepted candidate lost after write failed: %v, %s, %+v", err, got.Phase, f)
+	}
+	f.fail = ""
+	f.calls = nil
+	got, err = ExecuteInstallation(context.Background(), f.saved, f)
+	if err != nil || got.Phase != InstallComplete || !slices.Contains(f.calls, "resume-accept") || slices.Contains(f.calls, "start") {
+		t.Fatalf("retry did not resume acceptance: %v, %s, %v", err, got.Phase, f.calls)
+	}
+}
 func TestAcceptedCleanupFailureResumesWithoutRollback(t *testing.T) {
 	f, x := installationFixture(t)
 	f.fail = "cleanup"
@@ -184,6 +214,26 @@ func TestAcceptedCleanupFailureResumesWithoutRollback(t *testing.T) {
 		if c == "start" || c == "quiesce" || c == "publish" || c == "restore" {
 			t.Fatalf("cleanup repeated live update operation: %s", c)
 		}
+	}
+}
+
+func TestAcceptedCleanupRequiresExactReleaseAndOwner(t *testing.T) {
+	_, x := installationFixture(t)
+	for _, phase := range []InstallationPhase{InstallStaged, InstallStarted, InstallAccepted, InstallCleaning, InstallComplete, InstallRestoring} {
+		x.Phase = phase
+		want := phase == InstallAccepted || phase == InstallCleaning
+		if acceptedCleanupMatches(x, x.Next, x.OwnerSID) != want {
+			t.Fatalf("cleanup admission for %s does not match %v", phase, want)
+		}
+		if installationRequiresPublishedCore(phase) != (want || phase == InstallStarted || phase == InstallComplete) {
+			t.Fatalf("incorrect published-service requirement for %s", phase)
+		}
+	}
+	x.Phase = InstallCleaning
+	different := x.Next
+	different.SHA = strings.Repeat("f", 64)
+	if acceptedCleanupMatches(x, different, x.OwnerSID) || acceptedCleanupMatches(x, x.Next, x.OwnerSID+"1") {
+		t.Fatal("cleanup could proceed with changed contents or owner")
 	}
 }
 func TestInstallationIdentityChangeNeverRestoresForeignService(t *testing.T) {

@@ -55,6 +55,18 @@ func InstallationPhaseActive(p InstallationPhase) bool {
 	return validInstallationPhase(p) && p != InstallComplete && p != InstallRolledBack
 }
 
+func acceptedCleanupPhase(p InstallationPhase) bool {
+	return p == InstallAccepted || p == InstallCleaning
+}
+
+func acceptedCleanupMatches(t InstallationTransaction, next Receipt, owner string) bool {
+	return acceptedCleanupPhase(t.Phase) && t.Next == next && t.OwnerSID == owner
+}
+
+func installationRequiresPublishedCore(p InstallationPhase) bool {
+	return p == InstallStarted || acceptedCleanupPhase(p) || p == InstallComplete
+}
+
 func validInstallationPhase(p InstallationPhase) bool {
 	switch p {
 	case InstallStaged, InstallQuiescing, InstallPreviousBound, InstallPublished, InstallStarted, InstallAccepted, InstallCleaning, InstallComplete, InstallRestoring, InstallRolledBack:
@@ -127,7 +139,7 @@ type InstallationOperations interface {
 	BindPrevious(InstallationTransaction) error
 	Publish(InstallationTransaction) error
 	Start(InstallationTransaction) error
-	AwaitAcceptance(context.Context, InstallationTransaction) error
+	AwaitAcceptance(ctx context.Context, transaction InstallationTransaction, resumed bool) error
 	Cleanup(InstallationTransaction) error
 	Restore(InstallationTransaction) error
 }
@@ -143,11 +155,14 @@ func ExecuteInstallation(ctx context.Context, t InstallationTransaction, ops Ins
 		return t, e
 	}
 	result = t
+	resumedStart := t.Phase == InstallStarted
 	set := func(p InstallationPhase) error {
-		t.Phase = p
-		if e := ops.Save(t); e != nil {
+		next := t
+		next.Phase = p
+		if e := ops.Save(next); e != nil {
 			return e
 		}
+		t = next
 		result = t
 		return nil
 	}
@@ -162,7 +177,7 @@ func ExecuteInstallation(ctx context.Context, t InstallationTransaction, ops Ins
 	}
 	// Once accepted, an interrupted cleanup resumes cleanup, never rolls a
 	// successfully running release back merely because an old file was busy.
-	if t.Phase == InstallAccepted || t.Phase == InstallCleaning {
+	if acceptedCleanupPhase(t.Phase) {
 		if e := set(InstallCleaning); e != nil {
 			return result, e
 		}
@@ -182,8 +197,9 @@ func ExecuteInstallation(ctx context.Context, t InstallationTransaction, ops Ins
 		err = set(InstallRolledBack)
 		return result, err
 	}
+	acceptedCore := false
 	defer func() {
-		if err == nil || t.Phase == InstallStaged || t.Phase == InstallAccepted || t.Phase == InstallCleaning || t.Phase == InstallComplete {
+		if err == nil || acceptedCore || t.Phase == InstallStaged || t.Phase == InstallAccepted || t.Phase == InstallCleaning || t.Phase == InstallComplete {
 			return
 		}
 		// Native Restore remains ownership checked even when the user cancelled.
@@ -236,9 +252,12 @@ func ExecuteInstallation(ctx context.Context, t InstallationTransaction, ops Ins
 		}
 	}
 	if t.Phase == InstallStarted {
-		if e := step("AWAIT_ACCEPTANCE", func() error { return ops.AwaitAcceptance(ctx, t) }); e != nil {
+		if e := step("AWAIT_ACCEPTANCE", func() error { return ops.AwaitAcceptance(ctx, t, resumedStart) }); e != nil {
 			return result, e
 		}
+		// If saving acceptance fails, retry its proof from the durable Started
+		// record. The verified running core must not be rolled back for this write.
+		acceptedCore = true
 		if e := set(InstallAccepted); e != nil {
 			return result, e
 		}

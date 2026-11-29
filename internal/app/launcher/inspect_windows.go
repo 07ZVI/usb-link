@@ -34,11 +34,17 @@ func executeMode(previous *ipadncm.Result) (ipadncm.Result, applelease.Report, i
 
 func inspect(r *Result, system, recoveryDir string) {
 	// Read-only USB information and user consent precede driver/service changes.
-	if !applicationConsent() {
+	allowed := applicationConsent()
+	if !allowed && r.Authorization != nil && r.Authorization.ConsentStatus == "USB_PREFLIGHT_UNCONFIRMED" && prepareIPadMediaDriver(r, system) {
+		allowed = applicationConsent()
+	}
+	if !allowed {
 		r.Stage = "USB_CONNECTION_NOT_ALLOWED"
 		// A readiness race keeps its retryable code; a decline, change or
 		// security failure keeps the original non-retrying one.
-		r.Error = ipadncm.AuthorizationFailureError("USB_LAYOUT_UNCONFIRMED_DECLINED_OR_CHANGED")
+		if r.Error == "" {
+			r.Error = ipadncm.AuthorizationFailureError("USB_LAYOUT_UNCONFIRMED_DECLINED_OR_CHANGED")
+		}
 		return
 	}
 	r.Workflow = ipadeasy.Run(func() string {

@@ -132,11 +132,23 @@ func TestTrustPromptDiagnosticCarriesRequiredFields(t *testing.T) {
 	c.step()
 	c.applyKnown()
 	p := c.snapshot()
-	d := trustPromptDiagnosticFrom(p, authorizationOutcome{Status: "USB_PREFLIGHT_UNCONFIRMED", Transient: true}, nil)
+	d := trustPromptDiagnosticFrom(p, authorizationOutcome{
+		Status: "USB_PREFLIGHT_UNCONFIRMED",
+		Readback: &usbAuthorizationReadback{
+			USB:                  USBDescriptorRecheckDiagnostic{DeviceCount: 1, IdentityVerified: true},
+			ExactRootPresent:     true,
+			CurrentConfiguration: 2,
+		},
+	}, nil)
 	b, _ := json.Marshal(d)
 	for _, k := range []string{"known_photo_instances", "applied_before_mode_request", "before_mode_request_ran", "recent_attempt_failures", "photo_first_sightings", "consent_status"} {
 		if !strings.Contains(string(b), k) {
 			t.Fatal(k, string(b))
+		}
+	}
+	for _, field := range []string{`"usb_preflight_readback":`, `"current_configuration":2`, `"network_layout_eligible_not_authorization":false`} {
+		if !strings.Contains(string(b), field) {
+			t.Fatal(field, string(b))
 		}
 	}
 	if !p.PreModeRan || p.PreModeApplied || p.PreModeKnown != 0 {

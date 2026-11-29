@@ -104,7 +104,7 @@ func ApplyServiceMonitorResults(results map[string]ApplicationResult) {
 // ServiceDesktopAction retains all existing per-action validators. The pipe
 // layer must require the bound owner, elevated token and verified UI image.
 func ServiceDesktopAction(ctx context.Context, payload json.RawMessage) error {
-	if len(payload) == 0 || len(payload) > 32768 {
+	if len(payload) == 0 || len(payload) > coreipc.MaxMessage {
 		return fmt.Errorf("CORE_ACTION_INVALID")
 	}
 	var request desktopRequest
@@ -135,7 +135,7 @@ func ServiceDesktopAction(ctx context.Context, payload json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	if !u.shareFoldersAction(request) && !u.gatewayAction(request) && !u.securityAction(request) && !u.opensshAction(request) {
+	if !u.shareFoldersAction(request) && !u.gatewayAction(request) && !u.securityAction(request) && !u.opensshAction(request) && !u.appNetworkAction(request) && !u.vpnAction(request) {
 		if handleLocalRemoteAction(u, request) {
 			return nil
 		}
@@ -243,6 +243,7 @@ func (u *modernUI) proxyAction(v desktopRequest) bool {
 					if opensshDesktopAction(v.Action) {
 						deadline = time.Now().Add(11 * time.Minute)
 					}
+					delay := 30 * time.Millisecond
 					for {
 						var pending struct {
 							Event       string `json:"event"`
@@ -258,8 +259,9 @@ func (u *modernUI) proxyAction(v desktopRequest) bool {
 						select {
 						case <-u.lifetime.Done():
 							return
-						case <-time.After(time.Second):
+						case <-time.After(delay):
 						}
+						delay = min(delay*2, 500*time.Millisecond)
 						query, _ := json.Marshal(desktopRequest{Action: "ui-result-read", ID: pending.ID, Decision: pending.ResultEvent})
 						reply, err = p.Action(u.lifetime, query)
 						if err != nil {

@@ -46,11 +46,17 @@ func IsInput(n DeviceNode) bool {
 }
 
 func validInstance(id string) bool {
+	return validObservedInstance(id) && !strings.ContainsAny(id, "*?")
+}
+
+// Native inventory IDs are opaque strings for exact matching. The stricter
+// validation above still applies to IDs written to device installation policy.
+func validObservedInstance(id string) bool {
 	if len(id) < 3 || len(id) > 200 || !strings.Contains(id, `\`) {
 		return false
 	}
 	for _, r := range id {
-		if r < 32 || strings.ContainsRune("*?\x00", r) {
+		if r < 32 {
 			return false
 		}
 	}
@@ -132,25 +138,45 @@ func PlanHID(nodes []DeviceNode, complete bool) (HIDPlan, error) {
 type DeviceVerdict struct {
 	Admit      bool   `json:"admit_usb_network"`
 	Code       string `json:"code"`
+	Detail     string `json:"detail,omitempty"`
 	InputNodes int    `json:"input_nodes"`
+}
+
+const USBInventoryUnavailable = "USB_SECURITY_INVENTORY_UNAVAILABLE"
+
+func (v DeviceVerdict) Reason() string {
+	if v.Detail == "" {
+		return v.Code
+	}
+	return v.Code + ": " + v.Detail
 }
 
 // USBAdmission follows exact parent links. A separate keyboard sharing an
 // Apple VID, a USB hub or a similar instance-ID prefix is outside this scope.
 // This protects our network session, not Windows' input delivery path.
 func USBAdmission(root string, nodes []DeviceNode, complete bool) DeviceVerdict {
-	v := DeviceVerdict{Code: "USB_SECURITY_INVENTORY_UNAVAILABLE"}
-	if !complete || !validInstance(root) || len(nodes) == 0 || len(nodes) > 4096 {
+	v := DeviceVerdict{Code: USBInventoryUnavailable}
+	if !complete {
+		return v
+	}
+	if !validInstance(root) {
+		v.Detail = "PNP_TARGET_ID_INVALID"
+		return v
+	}
+	if len(nodes) == 0 || len(nodes) > 4096 {
+		v.Detail = "PNP_NODE_COUNT_INVALID"
 		return v
 	}
 	root = strings.ToUpper(root)
 	index := make(map[string]DeviceNode, len(nodes))
 	for _, n := range nodes {
 		id := strings.ToUpper(n.ID)
-		if !validInstance(id) {
+		if !validObservedInstance(id) {
+			v.Detail = "PNP_NODE_ID_INVALID"
 			return v
 		}
 		if _, duplicate := index[id]; duplicate {
+			v.Detail = "PNP_NODE_ID_DUPLICATE"
 			return v
 		}
 		index[id] = n

@@ -41,7 +41,7 @@ func coreSpec(guid, name, path, protocol, local, peer, ports, remotePort, servic
 	return coreRuleSpec{guid, name, path, protocol, local, peer, ports, remotePort, service}
 }
 func smbCoreSpec(guid, peer string) coreRuleSpec {
-	return coreSpec(guid, "USB-Link-Native-SMB-"+guid+"-"+strings.ReplaceAll(peer, ".", "-"), "System", "TCP", "10.6.9.1", peer, "445", "", "LanmanServer")
+	return coreSpec(guid, "USB-Link-Native-SMB-"+guid+"-"+strings.ReplaceAll(peer, ".", "-"), "System", "TCP", "10.6.9.1", peer, "445", "", "")
 }
 
 func RemoveCoreServicesRules() string {
@@ -65,7 +65,7 @@ func SharedHostServicesRule(executable string) (string, error) {
 	return corePermissionScriptWithRefresh(coreAdapterPrefix(usbaddress.HostGUID), rules, map[int]string{1: "USB_CORE_PERMISSION_READY", 3: "USB_HOST_PERMISSION_READY"}, map[int]string{2: coreAdapterPrefix(usbaddress.HostGUID)})
 }
 
-// Windows owns SMB. Its rule retains the exact System/LanmanServer TCP 445 scope.
+// Windows owns SMB. Its rule retains the exact System, USB peer and TCP 445 scope.
 type NativeSMBServiceScope struct{ GUID, Peer string }
 
 func NativeSMBServicesRule(guid, peer string) (string, error) {

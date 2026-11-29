@@ -4,17 +4,14 @@ package launcher
 
 import (
 	"bytes"
-	"context"
 	"embed"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"suhang/usbnet/internal/app/connectioninstall"
 	"suhang/usbnet/internal/app/macconnection"
 	"suhang/usbnet/internal/dependencies"
-	"time"
 )
 
 //go:embed assets/desktop.zip assets/mac-payload.zip assets/mac-sources.json assets/notices.txt assets/setup-license.txt assets/sources.json assets/wintun-0.14.1.zip assets/zadig-2.9.exe
@@ -33,28 +30,6 @@ func bundledDependencyArchive(a dependencies.Asset) []byte {
 	}
 	b, _ := payload.ReadFile(name)
 	return b
-}
-
-// Read only fixed known entries. Existing installer validation then checks each
-// exact file digest and native signature before any registration/installation.
-func bundledFile(name string) ([]byte, error) {
-	if name != "AppleUSB/"+filepath.Base(name) {
-		return nil, errors.New("unknown external file")
-	}
-	if _, ok := driverFiles[filepath.Base(name)]; !ok {
-		return nil, errors.New("unknown external driver file")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-	dir, e := dependencies.Ensure(ctx, "apple-driver")
-	if e != nil {
-		return nil, e
-	}
-	path := filepath.Join(dir, filepath.Base(name))
-	if e = connectioninstall.VerifyDependencyPath(path); e != nil {
-		return nil, e
-	}
-	return os.ReadFile(path)
 }
 
 func writeNotices(dir string) error {

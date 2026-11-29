@@ -5,6 +5,15 @@ import (
 	"fmt"
 )
 
+func stageNativeSMBDisable(c nativeSMBConfiguration, persist func(nativeSMBConfiguration) error) error {
+	if c.DisablePending || len(c.Shares) == 0 {
+		return nil
+	}
+	c.DisablePending = true
+	c.Version = nativeSMBStateVersion(c)
+	return persist(c)
+}
+
 // Retire each share independently. Persist its removal before restoring the
 // separate ACL journal, so an unavailable/changed folder cannot resurrect a
 // deleted share or prevent the other shares from being turned off.

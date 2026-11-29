@@ -295,7 +295,7 @@ func (m *Manager) ensureAsset(ctx context.Context, a Asset) (path string, err er
 	archive := filepath.Join(root, a.ID+"-"+a.Version+"-"+a.Digest[:16]+filepath.Ext(u.Path))
 	if e = check(a, archive); e != nil {
 		if _, stat := os.Lstat(archive); stat == nil {
-			return "", errors.New("DEPENDENCY_CACHE_CORRUPTED")
+			return "", errDependencyCacheCorrupted
 		}
 		m.mu.Lock()
 		bundled := m.bundledArchive

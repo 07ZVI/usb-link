@@ -3,7 +3,25 @@ package connectioninstall
 import (
 	"context"
 	"fmt"
+	"suhang/usbnet/internal/app/remoteupdate"
 )
+
+func checkSetupReleaseVersion(currentVersion, currentHash, version string, setupHash func() (string, error)) error {
+	if remoteupdate.Newer(currentVersion, version) {
+		return fmt.Errorf("INSTALL_DOWNGRADE_USE_UNINSTALL_FIRST")
+	}
+	if currentVersion != version {
+		return nil
+	}
+	hash, err := setupHash()
+	if err != nil {
+		return err
+	}
+	if currentHash != hash {
+		return fmt.Errorf("INSTALL_SAME_VERSION_CHANGED")
+	}
+	return nil
+}
 
 // A successful recovery is not a successful installation of the requested
 // release. Keep that distinction at the caller boundary of the coordinator.

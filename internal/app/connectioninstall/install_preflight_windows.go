@@ -5,6 +5,7 @@ package connectioninstall
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -80,5 +81,60 @@ func PreflightLocalInstallationForSetup(version string) error {
 		}
 		return nil
 	}
-	return PreflightLocalInstallation()
+	if e = PreflightLocalInstallation(); e != nil {
+		return e
+	}
+	current, bindingError := CurrentCoreBinding()
+	if bindingError == windows.ERROR_SERVICE_DOES_NOT_EXIST {
+		// A clean machine has no release to compare. The binding/transition
+		// readers may initialize the state directory, so don't call them here.
+		return nil
+	}
+	if _, transitioning, e := readCoreTransition(); e != nil || transitioning {
+		// The locked installer will reconcile the verified transition before
+		// making its release choice against the recovered binding.
+		return e
+	}
+	if bindingError != nil {
+		return bindingError
+	}
+	user, e := windows.GetCurrentProcessToken().GetTokenUser()
+	if e != nil {
+		return e
+	}
+	return checkSetupReleaseChoice(current, user.User.Sid.String(), version, func() (string, error) { return fileHash(self) })
+}
+
+func checkSetupReleaseChoice(current CoreServiceBinding, owner, version string, setupHash func() (string, error)) error {
+	if current.OwnerSID != owner {
+		return fmt.Errorf("INSTALL_OWNER_CHANGED")
+	}
+	receipt, err := readReceipt(filepath.Dir(current.Executable))
+	if err != nil {
+		return err
+	}
+	return checkSetupReleaseVersion(receipt.Version, current.SHA256, version, setupHash)
+}
+
+func acceptedInstallationCleanupPending(version string) (bool, error) {
+	t, present, err := readInstallationTransaction()
+	if err != nil || !present || !acceptedCleanupPhase(t.Phase) {
+		return false, err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return false, err
+	}
+	sum, err := fileHash(self)
+	if err != nil {
+		return false, err
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return false, err
+	}
+	if !acceptedCleanupMatches(t, Receipt{ProductID, version, sum}, user.User.Sid.String()) {
+		return false, fmt.Errorf("INSTALL_PENDING_USE_ORIGINAL_SETUP")
+	}
+	return true, nil
 }

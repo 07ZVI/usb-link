@@ -27,7 +27,7 @@ func TestStartupRegistrationAdversarialProviderFixtures(t *testing.T) {
 		operation string
 		failed    bool
 	}{
-		{"create", "1,2", "READBACK", false}, {"update", "1,4", "READBACK", false},
+		{"create", "1,2", "READBACK", false}, {"update", "1,4", "READBACK", false}, {"current", "", "READBACK", false},
 		{"validate_fail", "1", "VALIDATE_XML", true}, {"foreign_initial", "", "QUERY", true},
 		{"foreign_prewrite", "1", "PREWRITE", true}, {"deleted_before_update", "1,4", "UPDATE", true},
 		{"create_collision", "1,2", "CREATE", true},
@@ -86,7 +86,8 @@ $testHash='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 function New-FixtureTask($foreign){
  [pscustomobject]@{TaskName=$env:SUHANG_TASK_NAME;TaskPath='\';Description=$(if($foreign){'foreign'}else{$env:SUHANG_PRODUCT});Principal=[pscustomobject]@{UserId=$env:SUHANG_SID;LogonType='Interactive';RunLevel='Highest'};Actions=@([pscustomobject]@{Execute=$env:SUHANG_EXE;Arguments='--resident';WorkingDirectory=''});Triggers=@([pscustomobject]@{CimClass=[pscustomobject]@{CimClassName='MSFT_TaskLogonTrigger'};UserId=$env:SUHANG_SID;Delay='PT5S';Enabled=$true});Settings=[pscustomobject]@{Enabled=$true};State='Ready'}
 }
-if($env:SUHANG_FIXTURE_CASE -in @('update','deleted_before_update')){$global:testTask=New-FixtureTask $false}
+if($env:SUHANG_FIXTURE_CASE -in @('current','update','deleted_before_update')){$global:testTask=New-FixtureTask $false}
+if($env:SUHANG_FIXTURE_CASE -in @('update','deleted_before_update')){$global:testTask.Settings.Enabled=$false;$global:testTask.State='Disabled'}
 if($env:SUHANG_FIXTURE_CASE -eq 'foreign_initial'){$global:testTask=New-FixtureTask $true}
 function Get-ScheduledTask { [CmdletBinding()]param();$global:testQueries++;if($env:SUHANG_FIXTURE_CASE -eq 'foreign_prewrite' -and $global:testQueries -ge 2){$global:testTask=New-FixtureTask $true};if($null -ne $global:testTask){$global:testTask} }
 function Get-Item { [CmdletBinding()]param($LiteralPath,[switch]$Force);[pscustomobject]@{Attributes=0} }

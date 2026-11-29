@@ -19,6 +19,10 @@ import (
 const DLLSHA256 = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
 const AdapterName = "USB Link"
 
+func OpenVPN(path string) (*Device, error) {
+	return openNamed(path, VPNName, VPNGUID, false, nil, nil, nil)
+}
+
 var moveMemory = windows.NewLazySystemDLL("ntdll.dll").NewProc("RtlMoveMemory")
 
 type Device struct {
@@ -71,7 +75,7 @@ func openNamed(path, adapterName, adapterGUID string, probe bool, beforeCreate f
 	return openNamedWithProbe(path, adapterName, adapterGUID, probe, beforeCreate, observation, ownedOpen, nil)
 }
 func openNamedWithProbe(path, adapterName, adapterGUID string, probe bool, beforeCreate func() error, observation *OwnedCreateObservation, ownedOpen *ownedOpenRequest, fixture *lifecycleProbeRequest) (*Device, error) {
-	if !((fixture == nil && (adapterName == AdapterName && adapterGUID == "{A4611646-E050-4D25-B83E-633A5598F302}" || adapterName == usbaddress.HostName && adapterGUID == usbaddress.HostGUID)) ||
+	if !((fixture == nil && (adapterName == AdapterName && adapterGUID == "{A4611646-E050-4D25-B83E-633A5598F302}" || adapterName == usbaddress.HostName && adapterGUID == usbaddress.HostGUID || adapterName == VPNName && adapterGUID == VPNGUID && !probe && ownedOpen == nil)) ||
 		(fixture != nil && adapterName == LifecycleProbeName && adapterGUID == LifecycleProbeGUID && !probe && ownedOpen == nil && beforeCreate != nil && observation != nil)) {
 		return nil, fmt.Errorf("unowned Wintun identity")
 	}

@@ -4,6 +4,7 @@ package connectioninstall
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 )
 
 const installACL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+const productMarkerName = "product-id.txt"
 
 func Root() (string, error) {
 	p, e := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
@@ -87,13 +89,16 @@ func protectedRootAt(root string, create bool) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	created := false
 	if create {
-		p, _ := windows.UTF16PtrFromString(root)
-		sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-		e = windows.CreateDirectory(p, &sa)
-		created = e == nil
-		if e != nil && e != windows.ERROR_ALREADY_EXISTS {
+		if _, e = os.Lstat(root); os.IsNotExist(e) {
+			if e = publishProtectedRoot(root); e != nil {
+				// Another installer or login process may have published first.
+				// It must pass the same ACL and marker checks below.
+				if _, readErr := os.Lstat(root); readErr != nil {
+					return "", e
+				}
+			}
+		} else if e != nil {
 			return "", e
 		}
 	}
@@ -104,12 +109,7 @@ func protectedRootAt(root string, create bool) (string, error) {
 	if e != nil || !sameACL(actual, sd) {
 		return "", fmt.Errorf("unexpected program directory permissions")
 	}
-	marker := filepath.Join(root, "product-id.txt")
-	if created {
-		if e = os.WriteFile(marker, []byte(ProductID), 0600); e != nil {
-			return "", e
-		}
-	}
+	marker := filepath.Join(root, productMarkerName)
 	if noReparse(marker) != nil {
 		return "", fmt.Errorf("unsafe product marker")
 	}
@@ -119,6 +119,111 @@ func protectedRootAt(root string, create bool) (string, error) {
 	}
 	return root, nil
 }
+
+// Publish a complete directory in one same-volume rename. If setup ends
+// before the rename, the canonical path is still absent and can be retried.
+func publishProtectedRoot(root string) error {
+	parent := filepath.Dir(root)
+	if err := noReparse(parent); err != nil {
+		return err
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	stage := filepath.Join(parent, ".usb-link-directory-"+hex.EncodeToString(nonce[:])+".tmp")
+	sd, err := windows.SecurityDescriptorFromString("O:BAG:BA" + installACL)
+	if err != nil {
+		return err
+	}
+	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	if err = windows.CreateDirectory(windows.StringToUTF16Ptr(stage), &sa); err != nil {
+		return err
+	}
+	marker := filepath.Join(stage, productMarkerName)
+	defer func() { _ = os.Remove(marker); _ = os.Remove(stage) }()
+	markerSD, err := windows.SecurityDescriptorFromString("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)")
+	if err != nil {
+		return err
+	}
+	sa.SecurityDescriptor = markerSD
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(marker), windows.GENERIC_WRITE, 0, &sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(h), marker)
+	if f == nil {
+		windows.CloseHandle(h)
+		return fmt.Errorf("INSTALL_PRODUCT_MARKER_HANDLE_FAILED")
+	}
+	_, err = f.WriteString(ProductID)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if _, err = protectedRootAt(stage, false); err != nil {
+		return err
+	}
+	return windows.MoveFileEx(windows.StringToUTF16Ptr(stage), windows.StringToUTF16Ptr(root), windows.MOVEFILE_WRITE_THROUGH)
+}
+
+func containsOnlyProductMarker(root string) (bool, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false, err
+	}
+	return len(entries) == 1 && strings.EqualFold(entries[0].Name(), productMarkerName), nil
+}
+
+// Unpublish the directory while its ownership marker is still present, so
+// interruption or a failed rename leaves the install path safe to use again.
+func detachEmptyInstallRoot(root string) (string, error) {
+	onlyMarker, err := containsOnlyProductMarker(root)
+	if err != nil || !onlyMarker {
+		return "", err
+	}
+	if _, err = protectedRootAt(root, false); err != nil {
+		return "", err
+	}
+	parent := filepath.Dir(root)
+	if err = noReparse(parent); err != nil {
+		return "", err
+	}
+	var nonce [16]byte
+	if _, err = rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	retired := filepath.Join(parent, ".usb-link-removed-"+hex.EncodeToString(nonce[:])+".tmp")
+	if err = windows.MoveFileEx(windows.StringToUTF16Ptr(root), windows.StringToUTF16Ptr(retired), windows.MOVEFILE_WRITE_THROUGH); err != nil {
+		return "", fmt.Errorf("retire empty installation directory: %w", err)
+	}
+	return retired, nil
+}
+
+func removeUninstalledRoot(root string) error {
+	retired, err := detachEmptyInstallRoot(root)
+	if err != nil || retired == "" {
+		return err
+	}
+	if _, err = protectedRootAt(retired, false); err != nil {
+		return err
+	}
+	onlyMarker, err := containsOnlyProductMarker(retired)
+	if err != nil || !onlyMarker {
+		return err
+	}
+	if err = os.Remove(filepath.Join(retired, productMarkerName)); err != nil {
+		return err
+	}
+	return os.Remove(retired)
+}
+
 func readReceipt(dir string) (Receipt, error) {
 	var r Receipt
 	if noReparse(dir) != nil || noReparse(filepath.Join(dir, "ownership.json")) != nil {

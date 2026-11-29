@@ -34,7 +34,16 @@ public sealed class App : Application
         {
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
             LaunchTelemetry.Mark("renderer-dashboard-create");
-            desktop.MainWindow = new Dashboard();
+            var dashboard = new Dashboard();
+            if (Program.StartHidden)
+            {
+                // The classic lifetime automatically shows MainWindow on startup.
+                desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                dashboard.ShowInTaskbar = false;
+                dashboard.Closed += (_, _) => desktop.Shutdown();
+                Dispatcher.UIThread.Post(dashboard.PrepareHidden, DispatcherPriority.Loaded);
+            }
+            else desktop.MainWindow = dashboard;
             LaunchTelemetry.Mark("renderer-dashboard-ready");
         }
         base.OnFrameworkInitializationCompleted();

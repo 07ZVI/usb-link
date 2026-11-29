@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,11 @@ import (
 
 // Pin for the official 0.14.1 amd64 DLL, also checked after archive extraction.
 const WintunAMD64SHA256 = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
+
+var (
+	errDependencyCacheCorrupted = errors.New("DEPENDENCY_CACHE_CORRUPTED")
+	errDependencyTreeUnverified = errors.New("DEPENDENCY_EXISTING_TREE_UNVERIFIED")
+)
 
 type treeReceipt struct {
 	Digest string            `json:"digest"`
@@ -75,7 +81,7 @@ func importPinnedWintun(ctx context.Context, a Asset, source, root, want string,
 	}
 	dir := filepath.Join(root, a.ID+"-"+a.Version)
 	if _, err = os.Lstat(dir); !os.IsNotExist(err) {
-		return errors.New("DEPENDENCY_EXISTING_TREE_UNVERIFIED")
+		return errDependencyTreeUnverified
 	}
 	return os.Rename(stage, dir)
 }
@@ -96,6 +102,18 @@ func copyPinnedArchive(ctx context.Context, a Asset, source, target string) erro
 	return copyPinnedArchiveReader(ctx, a, in, target)
 }
 
+type archiveContextReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r archiveContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
+}
+
 func copyPinnedArchiveReader(ctx context.Context, a Asset, in io.Reader, target string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -111,16 +129,29 @@ func copyPinnedArchiveReader(ctx context.Context, a Asset, in io.Reader, target 
 		out.Close()
 		return err
 	}
-	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(in, a.MaxBytes+1))
-	closeErr := out.Close()
-	if err != nil || closeErr != nil || n > a.MaxBytes || hex.EncodeToString(h.Sum(nil)) != a.Digest {
+	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(archiveContextReader{ctx, in}, a.MaxBytes+1))
+	if ctx.Err() != nil {
+		out.Close()
+		return ctx.Err()
+	}
+	if err != nil {
+		out.Close()
+		return fmt.Errorf("DEPENDENCY_CACHE_COPY_FAILED: %w", err)
+	}
+	if n > a.MaxBytes || hex.EncodeToString(h.Sum(nil)) != a.Digest {
+		out.Close()
 		return errors.New("DEPENDENCY_HASH_MISMATCH")
+	}
+	if err = errors.Join(out.Sync(), out.Close()); err != nil {
+		return fmt.Errorf("DEPENDENCY_CACHE_WRITE_FAILED: %w", err)
 	}
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if _, err = os.Lstat(target); !os.IsNotExist(err) {
-		return errors.New("DEPENDENCY_CACHE_CORRUPTED")
+	if _, err = os.Lstat(target); err == nil {
+		return errDependencyCacheCorrupted
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	return os.Rename(stage, target)
 }

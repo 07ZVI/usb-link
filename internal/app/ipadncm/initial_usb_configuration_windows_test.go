@@ -44,3 +44,52 @@ func TestInitialConfigurationWaitRequiresCompleteVerifiedZeroSnapshot(t *testing
 		}
 	}
 }
+
+func TestIPadMediaDriverTargetAcceptsOnlyVerifiedWindowsMediaBinding(t *testing.T) {
+	fixture := func() Snapshot {
+		s := initialConfigurationFixture(t)
+		s.Devices[0].CurrentConfiguration = 1
+		s.Nodes[0].Service = "WUDFWpdMtp"
+		return s
+	}
+	s := fixture()
+	if _, ok := iPadMediaDriverTarget(s); !ok || networkOnlyUSBEligible(s) {
+		t.Fatal("media binding must qualify for driver preparation only")
+	}
+	for _, mutate := range []func(*Snapshot){
+		func(s *Snapshot) { s.Nodes[0].Service = "usbccgp" },
+		func(s *Snapshot) { s.Nodes[0].Problem = 10 },
+		func(s *Snapshot) { s.Devices[0].CurrentConfiguration = 3 },
+		func(s *Snapshot) { s.Devices[0].USBDescriptorIdentityVerified = false },
+		func(s *Snapshot) { s.Devices = append(s.Devices, s.Devices[0]) },
+	} {
+		s = fixture()
+		mutate(&s)
+		if _, ok := iPadMediaDriverTarget(s); ok {
+			t.Fatal("unexpected binding qualified for driver preparation")
+		}
+	}
+}
+
+func TestIPadOfficialDriverReadbackRequiresVerifiedCompositeRoot(t *testing.T) {
+	s := initialConfigurationFixture(t)
+	s.Nodes[0].Service = "usbccgp"
+	s.Nodes[0].LowerFilters = []string{"AppleLowerFilter"}
+	if !IPadOfficialDriverBound(s) {
+		t.Fatal("expected official driver binding was not recognized")
+	}
+	for _, mutate := range []func(*Snapshot){
+		func(s *Snapshot) { s.Nodes[0].Service = "WUDFWpdMtp" },
+		func(s *Snapshot) { s.Nodes[0].LowerFilters = []string{"WinUsb"} },
+		func(s *Snapshot) { s.Nodes[0].Problem = 10 },
+		func(s *Snapshot) { s.Nodes[0].StateError = "UNKNOWN" },
+		func(s *Snapshot) { s.Nodes = append(s.Nodes, s.Nodes[0]) },
+	} {
+		changed := initialConfigurationFixture(t)
+		changed.Nodes[0] = s.Nodes[0]
+		mutate(&changed)
+		if IPadOfficialDriverBound(changed) {
+			t.Fatal("ambiguous or unavailable native binding passed readback")
+		}
+	}
+}

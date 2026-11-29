@@ -86,8 +86,11 @@ func (u *modernUI) watchGateway() {
 	// loop. Failed preparation is an explicit connection error, never fail-open.
 	u.gatewayWatcher.Do(func() {
 		go func() {
-			ticker := time.NewTicker(time.Second)
+			ticker := time.NewTicker(300 * time.Millisecond)
 			defer ticker.Stop()
+			lastVPN := ""
+			sentVPN := make(map[string]time.Time)
+			sentSSH := make(map[string]time.Time)
 			for {
 				select {
 				case <-u.lifetime.Done():
@@ -102,14 +105,46 @@ func (u *modernUI) watchGateway() {
 						u.sendEvent(map[string]any{"event": "gateway-request", "request": r})
 					default:
 					}
+					status := m.VPNStatus()
+					key := fmt.Sprintf("%s\x00%s\x00%t", status.State, status.Problem, status.Enabled)
+					if lastVPN != key {
+						lastVPN = key
+						u.sendEvent(map[string]any{"event": "vpn-state", "status": status})
+					}
+					u.sendNewVPNRequests(m, sentVPN)
+					u.sendNewSSHRequests(m, sentSSH)
 				}
 			}
 		}()
 	})
 }
 
+func (u *modernUI) sendNewSSHRequests(m *usbgateway.Manager, sent map[string]time.Time) {
+	now := time.Now()
+	for id, exp := range sent {
+		if !now.Before(exp) {
+			delete(sent, id)
+		}
+	}
+	for _, req := range m.SSHRequests() {
+		if _, ok := sent[req.ID]; ok {
+			continue
+		}
+		sent[req.ID] = req.Expires
+		u.sendEvent(map[string]any{"event": "ssh-connection-request", "request": req})
+	}
+}
+
+func (u *modernUI) sendSSHRequests(m *usbgateway.Manager) {
+	for _, req := range m.SSHRequests() {
+		u.sendEvent(map[string]any{"event": "ssh-connection-request", "request": req})
+	}
+}
+
 func (u *modernUI) replayGatewayRequests() {
 	if m := usbgateway.Current(); m != nil {
+		u.sendVPNRequests(m)
+		u.sendSSHRequests(m)
 		for _, r := range m.PendingRequests() {
 			u.sendEvent(map[string]any{"event": "gateway-request", "request": r})
 		}

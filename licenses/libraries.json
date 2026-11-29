@@ -3,11 +3,45 @@
   "libraries": [
     {
       "ecosystem": "Go",
-      "name": "golang.org/x/net",
-      "version": "v0.59.0",
-      "source": "https://golang.org/x/net",
+      "name": "github.com/google/btree",
+      "version": "v1.1.3",
+      "source": "https://github.com/google/btree",
+      "license": "Apache-2.0",
       "notices": [
-        "licenses/libraries/golang.org-x-net-LICENSE.txt"
+        "licenses/libraries/google-btree-LICENSE.txt"
+      ]
+    },
+    {
+      "ecosystem": "Go",
+      "name": "golang.org/x/crypto",
+      "version": "v0.57.0",
+      "source": "https://golang.org/x/crypto",
+      "license": "BSD-3-Clause",
+      "notices": [
+        "licenses/golang-x-crypto-LICENSE.txt",
+        "licenses/libraries/golang.org-x-crypto-PATENTS.txt"
+      ]
+    },
+    {
+      "ecosystem": "Go",
+      "name": "golang.org/x/exp",
+      "version": "v0.0.0-20261124000051-d6646c509b6d",
+      "source": "https://golang.org/x/exp",
+      "license": "BSD-3-Clause",
+      "notices": [
+        "licenses/libraries/golang.org-x-exp-LICENSE.txt",
+        "licenses/libraries/golang.org-x-exp-PATENTS.txt"
+      ]
+    },
+    {
+      "ecosystem": "Go",
+      "name": "golang.org/x/net",
+      "version": "v0.60.0",
+      "source": "https://golang.org/x/net",
+      "license": "BSD-3-Clause",
+      "notices": [
+        "licenses/libraries/golang.org-x-net-LICENSE.txt",
+        "licenses/libraries/golang.org-x-net-PATENTS.txt"
       ]
     },
     {
@@ -17,6 +51,27 @@
       "source": "https://golang.org/x/sys",
       "notices": [
         "licenses/libraries/golang.org-x-sys-LICENSE.txt"
+      ]
+    },
+    {
+      "ecosystem": "Go",
+      "name": "golang.org/x/time",
+      "version": "v0.16.0",
+      "source": "https://golang.org/x/time",
+      "license": "BSD-3-Clause",
+      "notices": [
+        "licenses/libraries/golang.org-x-time-LICENSE.txt",
+        "licenses/libraries/golang.org-x-time-PATENTS.txt"
+      ]
+    },
+    {
+      "ecosystem": "Go",
+      "name": "gvisor.dev/gvisor",
+      "version": "v0.0.0-20261126032840-cd743473ba98",
+      "source": "https://github.com/google/gvisor",
+      "license": "Apache-2.0",
+      "notices": [
+        "licenses/libraries/gvisor-LICENSE.txt"
       ]
     },
     {

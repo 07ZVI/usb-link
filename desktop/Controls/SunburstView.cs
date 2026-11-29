@@ -29,14 +29,16 @@ internal sealed class SunburstView : Control
 
     public event Action<DiskNode?>? SelectionChanged;
     public event Action<DiskNode>? Opened;
+    public event Action<DiskNode>? CollectToggled;
+    public event Action<int>? DetailStepped;
     public event Action<DiskNode, Point>? MenuRequested;
     public event Action<DiskNode?, Point>? HoverChanged;
     /// Raised after the rings are rebuilt, so the side list can pick up the new branch colours.
     public event Action? LaidOut;
 
-    const double Glide = 560, Fade = 300, HoleShare = .27, Gap = 1.4;
+    const double Glide = 520, Fade = 280, HoleShare = .285, Gap = 1.6;
     DiskNode? root;
-    int depth = 5; double minSweep = .003;
+    int depth = 5, activeDepth = 5; double minSweep = .003;
     Dictionary<string, Item> items = new();
     readonly List<Item> order = new(), ghosts = new();
     Item? hover; bool centerHover;
@@ -49,7 +51,7 @@ internal sealed class SunburstView : Control
     Func<DiskNode, bool>? dimmed;
     public IReadOnlySet<string> Scanning { get => scanning; set { scanning = value; RequestFrame(); } }
     IReadOnlySet<string> scanning = new HashSet<string>();
-    public bool ColorByAge { get => byAge; set { byAge = value; RequestFrame(); } }
+    public bool ColorByAge { get => byAge; set { byAge = value; Relayout(false); } }
     /// Paths waiting in the 待清理 collector: drawn struck through with a red hatch until removed or recycled.
     public IReadOnlySet<string> Marked { get => marked; set { marked = value; RequestFrame(); } }
     IReadOnlySet<string> marked = new HashSet<string>();
@@ -65,7 +67,7 @@ internal sealed class SunburstView : Control
     Color mapBg, surface, stroke, strokeStrong, ink, muted, subtle, accent, ageNew, ageOld;
     readonly Color[] category = new Color[10];
     IBrush hatch = Brushes.Transparent;
-    Typeface regular, semibold;
+    Typeface regular, semibold, bold;
 
     public SunburstView()
     {
@@ -98,10 +100,12 @@ internal sealed class SunburstView : Control
         (mapBg, surface, stroke, strokeStrong, ink, muted, subtle, accent, ageNew, ageOld) =
             (C("MapBg"), C("Surface"), C("Stroke"), C("StrokeStrong"), C("Ink"), C("Muted"), C("Subtle"), C("Accent"), C("AgeNew"), C("AgeOld"));
         for (var i = 0; i < category.Length; i++) category[i] = C("Cat" + (FileCategory)i);
-        hatch = Hatch(A(ink, .09));
-        error = C("Error"); hatchMarked = Hatch(A(error, .6));
+        hatch = Hatch(A(ink, .08));
+        error = C("Error"); hatchMarked = Hatch(A(error, .62));
         var family = new FontFamily(Palette.FontStack);
-        regular = new Typeface(family); semibold = new Typeface(family, FontStyle.Normal, FontWeight.SemiBold);
+        regular = new Typeface(family);
+        semibold = new Typeface(family, FontStyle.Normal, FontWeight.SemiBold);
+        bold = new Typeface(family, FontStyle.Normal, FontWeight.Bold);
         themeReady = true;
     }
 
@@ -113,9 +117,14 @@ internal sealed class SunburstView : Control
         if (root is null || Bounds.Width < 40 || Bounds.Height < 40) { order.Clear(); items.Clear(); ghosts.Clear(); hover = null; InvalidateVisual(); return; }
         ResolveTheme();
         center = new Point(Bounds.Width / 2, Bounds.Height / 2);
-        radius = Math.Max(30, Math.Min(Bounds.Width, Bounds.Height) / 2 - 18);
-        hole = radius * HoleShare; ring = (radius - hole) / depth;
+        radius = Math.Max(36, Math.Min(Bounds.Width, Bounds.Height) / 2 - 16);
         var cells = SunburstLayout.Build(root, depth, minSweep);
+        var maxCellDepth = cells.Count > 0 ? cells.Max(c => c.Depth) : depth;
+        // Scale ring thickness generously when a subtree is shallower than the max setting, leaving at most 1 subtle outer ring.
+        activeDepth = Math.Clamp(Math.Max(maxCellDepth, Math.Min(depth, 3)), 1, depth);
+        hole = radius * HoleShare;
+        ring = (radius - hole) / activeDepth;
+
         branch.Clear(); sibling.Clear();
         var counters = new Dictionary<string, int>();
         foreach (var cell in cells)
@@ -151,12 +160,9 @@ internal sealed class SunburstView : Control
         var a = item.To; var n = item.Cell.Node;
         var mid = (a.Inner + a.Outer) / 2; var arc = 2 * mid * Math.Sin(Math.Min(Math.PI / 2, a.Sweep * Math.PI));
         var thick = a.Outer - a.Inner;
-        // Labels are horizontal, so the room they get depends on where along the slice they sit: near the top and bottom
-        // of the rings the arc runs left-right, at the sides only the ring's thickness does. Try several spots along the
-        // slice and keep the one that fits the longest text, so big slices are always named.
-        if (thick < 14 || arc < 30) return;
+        if (thick < 15 || arc < 32) return;
         var fill = n.Kind == NodeKind.Aggregate ? Over(muted, surface, .14) : Fill(n, item.Cell.Depth, sibling.TryGetValue(item.Cell.Key, out var k) ? k : 0);
-        var ink = Luma(fill) > .62 ? Color.FromRgb(0x2B, 0x21, 0x16) : Colors.White;
+        var labelInk = Luma(fill) > .60 ? Color.FromRgb(0x24, 0x1C, 0x13) : Colors.White;
         FormattedText Text(string text, double size, Typeface face, Color color, double width) =>
             new(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, new SolidColorBrush(color)) { MaxTextWidth = Math.Max(1, width), MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
         bool Inside(Point p)
@@ -164,24 +170,23 @@ internal sealed class SunburstView : Control
             var dx = p.X - center.X; var dy = p.Y - center.Y; var r = Math.Sqrt(dx * dx + dy * dy);
             var t = Math.Atan2(dx, -dy) / (2 * Math.PI); if (t < 0) t += 1;
             if (t < a.Start - 1e-6) t += 1;
-            return r >= a.Inner + 1.5 && r <= a.Outer - 1.5 && t >= a.Start && t <= a.Start + a.Sweep;
+            return r >= a.Inner + 2 && r <= a.Outer - 2 && t >= a.Start && t <= a.Start + a.Sweep;
         }
         bool Fits(Point at, double w, double h) =>
             Inside(new Point(at.X - w / 2, at.Y - h / 2)) && Inside(new Point(at.X + w / 2, at.Y - h / 2)) &&
             Inside(new Point(at.X - w / 2, at.Y + h / 2)) && Inside(new Point(at.X + w / 2, at.Y + h / 2));
         var name = DiskText.Name(n); var size = DiskText.Size(n.Size);
-        var spots = a.Sweep > .04 ? new[] { .5, .35, .65, .2, .8, .1, .9 } : new[] { .5 };
-        var bestWidth = 0.0; var full = Text(name, 11.5, semibold, ink, 1000).Width + 2;
+        var spots = a.Sweep > .04 ? new[] { .5, .35, .65, .22, .78, .12, .88 } : new[] { .5 };
+        var bestWidth = 0.0; var full = Text(name, 11.5, semibold, labelInk, 1000).Width + 2;
         foreach (var f in spots)
         {
             var at = Polar(center, mid, a.Start + a.Sweep * f);
-            for (var width = 150.0; width >= 30 && width > bestWidth; width *= .82)
+            for (var width = 156.0; width >= 32 && width > bestWidth; width *= .82)
             {
-                var title = Text(name, width < 60 ? 10.5 : 11.5, semibold, ink, width);
-                var detail = Text(size, 10.5, regular, A(ink, .8), width);
+                var title = Text(name, width < 62 ? 10.5 : 11.5, semibold, labelInk, width);
+                var detail = Text(size, 10.5, regular, A(labelInk, .82), width);
                 var fit = Fits(at, Math.Max(title.Width, detail.Width), title.Height + detail.Height) ? 2 : Fits(at, title.Width, title.Height) ? 1 : 0;
                 if (fit == 0) continue;
-                // Prefer a full name over a longer box; a name that fits untrimmed ends the search.
                 bestWidth = width; item.LabelAt = f; item.Title = title; item.Detail = fit == 2 ? detail : null;
                 break;
             }
@@ -193,8 +198,26 @@ internal sealed class SunburstView : Control
 
     void RequestFrame()
     {
-        if (frameQueued || TopLevel.GetTopLevel(this) is not { } top) { if (!frameQueued) InvalidateVisual(); return; }
+        if (frameQueued || !Animated || TopLevel.GetTopLevel(this) is not { } top)
+        {
+            if (!Animated) SyncImmediate();
+            if (!frameQueued) InvalidateVisual();
+            return;
+        }
         frameQueued = true; top.RequestAnimationFrame(_ => Frame());
+    }
+
+    void SyncImmediate()
+    {
+        var lit = Lineage(hover);
+        foreach (var i in order)
+        {
+            i.Current = i.To;
+            i.Appear = 1;
+            i.Hover = ReferenceEquals(i, hover) ? 1 : lit.Contains(i.Cell.Key) ? .5 : 0;
+            i.Dim = dimmed is { } f && f(i.Cell.Node) ? 1 : 0;
+        }
+        ghosts.Clear();
     }
 
     void Frame()
@@ -206,7 +229,7 @@ internal sealed class SunburstView : Control
             var t = Math.Clamp((now - i.Start) / Glide, 0, 1); var e = 1 - Math.Pow(1 - t, 4);
             i.Current = Arc.Lerp(i.From, i.To, e);
             if (i.Appear < 1) i.Appear = Math.Min(1, i.Appear + .07 + (1 - i.Appear) * .1);
-            var hoverTarget = ReferenceEquals(i, hover) ? 1 : lit.Contains(i.Cell.Key) ? .45 : 0; i.Hover += (hoverTarget - i.Hover) * .35;
+            var hoverTarget = ReferenceEquals(i, hover) ? 1 : lit.Contains(i.Cell.Key) ? .5 : 0; i.Hover += (hoverTarget - i.Hover) * .35;
             var dimTarget = dimmed is { } f && f(i.Cell.Node) ? 1 : 0; i.Dim += (dimTarget - i.Dim) * .22;
             if (t < 1 || i.Appear < 1 || Math.Abs(hoverTarget - i.Hover) > .01 || Math.Abs(dimTarget - i.Dim) > .01) busy = true;
             else { i.Hover = hoverTarget; i.Dim = dimTarget; }
@@ -220,7 +243,7 @@ internal sealed class SunburstView : Control
         if (busy && IsVisible) RequestFrame();
     }
 
-    /// Keys of the hovered slice's ancestors inside the rings: they light up faintly so the path to the center reads.
+    /// Keys of the hovered slice's ancestors inside the rings: they light up so the lineage path to center is unmistakable.
     HashSet<string> Lineage(Item? item)
     {
         var set = new HashSet<string>();
@@ -249,7 +272,19 @@ internal sealed class SunburstView : Control
         return g;
     }
 
-    // Branch hues in a fixed order, picked so neighbours differ in hue rather than only in shade (DaisyDisk's rings).
+    Geometry OuterArc(double r, double fromTurn, double sweepTurn)
+    {
+        var g = new StreamGeometry();
+        using var cx = g.Open();
+        var sweep = Math.Clamp(sweepTurn, .001, .9999);
+        var mid = fromTurn + sweep / 2; var end = fromTurn + sweep;
+        cx.BeginFigure(Polar(center, r, fromTurn), false);
+        cx.ArcTo(Polar(center, r, mid), new Size(r, r), 0, false, SweepDirection.Clockwise);
+        cx.ArcTo(Polar(center, r, end), new Size(r, r), 0, false, SweepDirection.Clockwise);
+        cx.EndFigure(false);
+        return g;
+    }
+
     static readonly FileCategory[] BranchOrder = { FileCategory.Application, FileCategory.Video, FileCategory.Document, FileCategory.Archive,
         FileCategory.Image, FileCategory.DiskImage, FileCategory.Code, FileCategory.Audio, FileCategory.System, FileCategory.Other };
     readonly Dictionary<string, int> branch = new();
@@ -259,18 +294,24 @@ internal sealed class SunburstView : Control
     public Color? BranchColor(DiskNode node)
     {
         ResolveTheme();
-        if (byAge || node.Kind == NodeKind.Aggregate) return null;
-        return branch.TryGetValue(node.FullPath, out var i) ? category[(int)BranchOrder[i % BranchOrder.Length]] : null;
+        if (byAge || node.Kind == NodeKind.Aggregate || root == null) return null;
+        var top = node;
+        while (top.Parent != null && !ReferenceEquals(top.Parent, root)) top = top.Parent;
+        return branch.TryGetValue(top.FullPath, out var i) ? category[(int)BranchOrder[i % BranchOrder.Length]] : null;
     }
 
-    Color Fill(DiskNode n, int level, int sibling)
+    Color NodeToneColor(DiskNode n)
     {
         if (byAge) return Mix(ageNew, ageOld, Math.Clamp((DateTime.UtcNow - n.LastWriteUtc).TotalDays / 540, 0, 1));
-        // Each first-ring slice owns a hue; its descendants keep it and pale outward, alternating siblings a little
-        // lighter and darker so neighbouring slices in the same branch still separate.
-        var top = n; while (top.Parent != null && !ReferenceEquals(top.Parent, root)) top = top.Parent;
-        var hue = category[(int)BranchOrder[(branch.TryGetValue(top.FullPath, out var i) ? i : 0) % BranchOrder.Length]];
-        var pale = Math.Min(.6, (level - 1) * .17) + (sibling % 2 == 1 ? .07 : 0);
+        return BranchColor(n) ?? category[(int)n.Category];
+    }
+
+    Color Fill(DiskNode n, int level, int sib)
+    {
+        if (byAge) return Mix(ageNew, ageOld, Math.Clamp((DateTime.UtcNow - n.LastWriteUtc).TotalDays / 540, 0, 1));
+        var top = n; while (top != null && top.Parent != null && !ReferenceEquals(top.Parent, root)) top = top.Parent;
+        var hue = category[(int)BranchOrder[(top != null && branch.TryGetValue(top.FullPath, out var i) ? i : 0) % BranchOrder.Length]];
+        var pale = Math.Min(.56, (level - 1) * .155) + (sib % 2 == 1 ? .065 : 0);
         var c = Over(surface, hue, pale);
         return n.Kind == NodeKind.File ? Over(Colors.Black, c, .06) : c;
     }
@@ -280,18 +321,24 @@ internal sealed class SunburstView : Control
         ResolveTheme();
         context.DrawRectangle(new SolidColorBrush(mapBg), null, new Rect(Bounds.Size));
         if (root == null || radius <= 0) return;
-        // A faint guide for every ring keeps the shape whole where slices fold away.
-        var guide = new Pen(new SolidColorBrush(A(ink, .05)), 1);
-        for (var d = 1; d <= depth; d++) context.DrawEllipse(null, guide, center, hole + d * ring, hole + d * ring);
+
+        // Subtle radial ambient backdrop behind the active rings.
+        var guide = new Pen(new SolidColorBrush(A(ink, .04)), 1);
+        for (var d = 1; d <= activeDepth; d++) context.DrawEllipse(null, guide, center, hole + d * ring, hole + d * ring);
+
         var gap = new Pen(new SolidColorBrush(mapBg), Gap);
         foreach (var g in ghosts) Draw(context, g, gap);
-        foreach (var i in order) Draw(context, i, gap);
+        foreach (var i in order)
+            if (!ReferenceEquals(i, hover)) Draw(context, i, gap);
+        // Draw hovered slice last so its subtle outward radial lift sits cleanly above neighbours.
+        if (hover != null && !hover.Gone) Draw(context, hover, gap);
         DrawCenter(context);
     }
 
     void Draw(DrawingContext cx, Item item, Pen gap)
     {
-        var a = item.Current;
+        var isDirectHover = ReferenceEquals(item, hover);
+        var a = isDirectHover ? item.Current with { Outer = item.Current.Outer + 3.0 * item.Hover } : item.Current;
         if (a.Sweep * 2 * Math.PI * a.Outer < .6 || a.Outer - a.Inner < 1) return;
         var opacity = item.Appear * (1 - item.Dim * .82);
         if (opacity < .01) return;
@@ -302,17 +349,33 @@ internal sealed class SunburstView : Control
             cx.DrawGeometry(new SolidColorBrush(Over(muted, surface, .14)), gap, geometry);
             cx.DrawGeometry(hatch, null, geometry);
         }
-        else cx.DrawGeometry(new SolidColorBrush(Fill(node, item.Cell.Depth, sibling.TryGetValue(item.Cell.Key, out var k) ? k : 0)), gap, geometry);
+        else
+        {
+            var baseFill = Fill(node, item.Cell.Depth, sibling.TryGetValue(item.Cell.Key, out var k) ? k : 0);
+            cx.DrawGeometry(new SolidColorBrush(baseFill), gap, geometry);
+            // Inner-edge specular arc gives each ring crisp tactile separation.
+            if (a.Sweep > .012 && a.Outer - a.Inner >= 10)
+                cx.DrawGeometry(null, new Pen(new SolidColorBrush(A(Colors.White, Luma(surface) > .5 ? .20 : .10)), 1), OuterArc(a.Inner + 1.2, a.Start + .001, Math.Max(.001, a.Sweep - .002)));
+        }
+
         if (node.Kind is NodeKind.File or NodeKind.Directory && IsMarked(node))
         {
             cx.DrawGeometry(new SolidColorBrush(A(surface, .45)), null, geometry);
-            cx.DrawGeometry(hatchMarked, null, geometry);
+            cx.DrawGeometry(hatchMarked, new Pen(new SolidColorBrush(error), 1.4), geometry);
         }
-        if (item.Hover > .01) cx.DrawGeometry(new SolidColorBrush(A(Colors.White, .22 * item.Hover)), null, geometry);
+        if (item.Hover > .01)
+        {
+            cx.DrawGeometry(new SolidColorBrush(A(Colors.White, (isDirectHover ? .20 : .11) * item.Hover)), null, geometry);
+            if (isDirectHover)
+                cx.DrawGeometry(null, new Pen(new SolidColorBrush(A(Colors.White, .75 * item.Hover)), 1.6), geometry);
+        }
         if (scanning.Count > 0 && node.Kind == NodeKind.Directory && scanning.Contains(node.FullPath))
-            cx.DrawGeometry(null, new Pen(new SolidColorBrush(A(accent, .3 + .5 * (.5 + .5 * Math.Sin(Now() / 260)))), 1.5), geometry);
+            cx.DrawGeometry(null, new Pen(new SolidColorBrush(A(accent, .3 + .5 * (.5 + .5 * Math.Sin(Now() / 260)))), 1.6), geometry);
         if (selectedKey != null && node.FullPath == selectedKey && node.Kind != NodeKind.Aggregate)
-            cx.DrawGeometry(null, new Pen(new SolidColorBrush(accent), 2.5), geometry);
+        {
+            cx.DrawGeometry(null, new Pen(new SolidColorBrush(Colors.White), 3.2), geometry);
+            cx.DrawGeometry(null, new Pen(new SolidColorBrush(accent), 1.8), geometry);
+        }
 
         if (item.Title is { } title && !item.Gone && item.Appear > .5)
         {
@@ -325,24 +388,52 @@ internal sealed class SunburstView : Control
 
     void DrawCenter(DrawingContext cx)
     {
-        var r = hole - 6; if (r < 16 || root == null) return;
+        var r = hole - 7; if (r < 20 || root == null) return;
         var lift = centerHover && root.Parent != null;
-        cx.DrawEllipse(new SolidColorBrush(lift ? Over(accent, surface, .08) : surface), new Pen(new SolidColorBrush(lift ? A(accent, .6) : strokeStrong), 1), center, r, r);
-        var shown = hover?.Cell.Node ?? root;
-        FormattedText T(string s, double size, Typeface face, Color c) => new(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, new SolidColorBrush(c)) { MaxTextWidth = r * 1.6, MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center };
-        var big = Math.Clamp(r / 3.6, 15, 28);
-        var name = T(shown == root ? (root.Name == "" ? root.FullPath : root.Name) : DiskText.Name(shown), Math.Clamp(r / 7, 11, 14), semibold, ink);
-        var size = T(DiskText.Size(shown.Size), big, semibold, ink);
-        var note = shown == root
-            ? T(lift ? "↑ 回到上一層" : DiskText.Count(root.FileCount) + " 個檔案", 11, regular, lift ? accent : muted)
-            : T(DiskText.Percent(shown.Size, root.Size) + " · " + (shown.Kind == NodeKind.Directory ? DiskText.Count(shown.FileCount) + " 個檔案" : DiskText.Category(shown.Category)), 11, regular, muted);
-        var total = name.Height + size.Height + note.Height + 4; var y = center.Y - total / 2; var x = center.X - r * .8;
+        var shown = hover?.Cell.Node ?? Selected ?? root;
+        var isSubItem = !ReferenceEquals(shown, root);
+
+        // Elevated center medallion with soft shadow ring.
+        cx.DrawEllipse(new SolidColorBrush(A(Colors.Black, Luma(surface) > .5 ? .06 : .28)), null, new Point(center.X, center.Y + 2), r + 1, r + 1);
+        cx.DrawEllipse(new SolidColorBrush(lift ? Over(accent, surface, .09) : surface),
+            new Pen(new SolidColorBrush(lift ? A(accent, .65) : strokeStrong), 1.2), center, r, r);
+
+        // Live share arc gauge around the inner rim of the center medallion.
+        var gaugeR = r - 4.5;
+        if (gaugeR > 14 && root.Size > 0)
+        {
+            cx.DrawEllipse(null, new Pen(new SolidColorBrush(A(ink, .06)), 3.2), center, gaugeR, gaugeR);
+            var share = isSubItem ? Math.Clamp(shown.Size / (double)root.Size, .008, .9999) : 1.0;
+            var ringColor = isSubItem ? NodeToneColor(shown) : A(accent, .45);
+            cx.DrawGeometry(null, new Pen(new SolidColorBrush(ringColor), 3.2, lineCap: PenLineCap.Round), OuterArc(gaugeR, 0, share));
+        }
+
+        FormattedText T(string s, double size, Typeface face, Color c, double maxW) => new(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, size, new SolidColorBrush(c))
+        { MaxTextWidth = Math.Max(20, maxW), MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center };
+
+        var textW = (r - 12) * 1.72;
+        var big = Math.Clamp(r / 3.3, 15, 27);
+        var titleStr = ReferenceEquals(shown, root) ? (root.Name == "" ? root.FullPath : root.Name) : DiskText.Name(shown);
+        var name = T(titleStr, Math.Clamp(r / 6.8, 11, 13.5), semibold, ink, textW);
+        var size = T(DiskText.Size(shown.Size), big, bold, ink, textW);
+
+        var parentName = root.Parent is { } p ? (p.Name == "" ? p.FullPath : p.Name) : "";
+        var noteStr = lift
+            ? "↑ 返回 " + parentName
+            : ReferenceEquals(shown, root)
+                ? DiskText.Count(root.FileCount) + " 個檔案" + (root.Parent != null ? " · 點此回上層" : "")
+                : DiskText.Percent(shown.Size, root.Size) + " · " + (shown.Kind == NodeKind.Directory ? DiskText.Count(shown.FileCount) + " 個檔案" : DiskText.Category(shown.Category));
+        var note = T(noteStr, 10.5, lift ? semibold : regular, lift ? accent : muted, textW);
+
+        var total = name.Height + size.Height + note.Height + 4;
+        var y = center.Y - total / 2;
+        var x = center.X - textW / 2;
         cx.DrawText(name, new Point(x, y)); y += name.Height + 1;
         cx.DrawText(size, new Point(x, y)); y += size.Height + 3;
         cx.DrawText(note, new Point(x, y));
     }
 
-    // ---------- pointer ----------
+    // ---------- pointer & wheel ----------
 
     (Item? Item, bool Center) Hit(Point p)
     {
@@ -352,7 +443,7 @@ internal sealed class SunburstView : Control
         for (var i = order.Count - 1; i >= 0; i--)
         {
             var a = order[i].Current;
-            if (r >= a.Inner && r < a.Outer && turn >= a.Start && turn < a.Start + a.Sweep) return (order[i], false);
+            if (r >= a.Inner && r < a.Outer + 3 && turn >= a.Start && turn < a.Start + a.Sweep) return (order[i], false);
         }
         return (null, false);
     }
@@ -363,7 +454,8 @@ internal sealed class SunburstView : Control
         var p = e.GetPosition(this); var (hit, inCenter) = Hit(p);
         if (!ReferenceEquals(hit, hover) || inCenter != centerHover) { hover = hit; centerHover = inCenter; RequestFrame(); }
         HoverChanged?.Invoke(hit?.Cell.Node, p);
-        Cursor = hit is { Cell.Node.Kind: NodeKind.Directory } || inCenter && root?.Parent != null ? new Cursor(StandardCursorType.Hand) : new Cursor(StandardCursorType.Arrow);
+        Cursor = hit is { Cell.Node.Kind: NodeKind.Directory or NodeKind.File } || inCenter && root?.Parent != null
+            ? new Cursor(StandardCursorType.Hand) : new Cursor(StandardCursorType.Arrow);
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
@@ -371,6 +463,16 @@ internal sealed class SunburstView : Control
         base.OnPointerExited(e);
         if (hover != null || centerHover) { hover = null; centerHover = false; RequestFrame(); }
         HoverChanged?.Invoke(null, default);
+    }
+
+    protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
+    {
+        base.OnPointerWheelChanged(e);
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && Math.Abs(e.Delta.Y) > .01)
+        {
+            DetailStepped?.Invoke(e.Delta.Y > 0 ? 1 : -1);
+            e.Handled = true;
+        }
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -384,8 +486,13 @@ internal sealed class SunburstView : Control
             e.Handled = true; return;
         }
         if (!point.Properties.IsLeftButtonPressed) return;
-        if (inCenter) { if (root?.Parent is { } up) Opened?.Invoke(up); e.Handled = true; return; }
-        // One click on a folder zooms into it (DaisyDisk); a file is selected and shown in the inspector.
+        if (inCenter) { if (root?.Parent is { } up) Opened?.Invoke(up); else Select(null); e.Handled = true; return; }
+        if (hit is { Kind: NodeKind.File or NodeKind.Directory })
+        {
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Control)) { CollectToggled?.Invoke(hit); e.Handled = true; return; }
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Alt) || e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { Select(hit); e.Handled = true; return; }
+        }
+        // One click on a folder zooms into it (DaisyDisk); a file (or background) updates the inspector selection.
         if (hit is { Kind: NodeKind.Directory }) { Opened?.Invoke(hit); e.Handled = true; return; }
         Select(hit);
     }

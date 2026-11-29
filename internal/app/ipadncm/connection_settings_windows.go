@@ -245,21 +245,18 @@ type ConnectionAuthorization struct {
 }
 
 func (a *ConnectionAuthorization) Allow() (allowed bool) {
-	started := time.Now()
-	failure := usbAuthorizationFailureDiagnostic{Attempt: currentSoftwareAttempt()}
+	var latest *usbAuthorizationReadback
 	a.transientFailure, a.lastFreshTransient = false, false
 	defer func() {
 		outcome := authorizationOutcome{Status: a.ConsentStatus, Transient: !allowed && a.transientFailure, Interactive: a.promptShown}
-		if !allowed && failure.Latest != nil {
-			outcome.Details = append([]string(nil), failure.Latest.USB.RejectionCodes...)
-			outcome.Details = append(outcome.Details, failure.Latest.USB.ConnectionReadErrorCodes...)
+		if !allowed && latest != nil {
+			outcome.Details = append([]string(nil), latest.USB.RejectionCodes...)
+			outcome.Details = append(outcome.Details, latest.USB.ConnectionReadErrorCodes...)
+			if a.ConsentStatus == "USB_PREFLIGHT_UNCONFIRMED" {
+				outcome.Readback = latest
+			}
 		}
 		recordAuthorizationOutcome(outcome)
-		if !allowed {
-			failure.ConsentStatus = a.ConsentStatus
-			failure.ContextActive = a.guardContext != nil && a.guardContext.Err() == nil
-			failure.ElapsedMS = time.Since(started).Milliseconds()
-		}
 	}()
 	var firstRead *Snapshot
 	inspect := func() Snapshot {
@@ -269,11 +266,7 @@ func (a *ConnectionAuthorization) Allow() (allowed bool) {
 			firstRead = &s
 		}
 		summary := authorizationReadback(*firstRead, s, time.Since(readStarted))
-		failure.ReadCount++
-		if failure.Initial == nil {
-			failure.Initial = &summary
-		}
-		failure.Latest = &summary
+		latest = &summary
 		return s
 	}
 	if a.guardContext == nil || a.guardContext.Err() != nil {

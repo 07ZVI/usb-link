@@ -21,10 +21,11 @@ type nativeSMBShare struct {
 type nativeSMBNameBinding struct{ ID, Path, Name, NamePath string }
 
 type nativeSMBConfiguration struct {
-	Names   []nativeSMBNameBinding `json:",omitempty"`
-	Version int
-	Shares  []nativeSMBShare
-	Access  []nativeSMBAccessSetting
+	Names          []nativeSMBNameBinding `json:",omitempty"`
+	Version        int
+	Shares         []nativeSMBShare
+	Access         []nativeSMBAccessSetting
+	DisablePending bool `json:",omitempty"`
 }
 
 type nativeSMBAccessSetting struct{ ID, Path, FileID, Account, Guest string }
@@ -60,6 +61,10 @@ func smbRecoveryShareUnrelated(rootPath, rootID, sharePath, shareID string) bool
 }
 
 func nativeSMBStateVersion(c nativeSMBConfiguration) int {
+	// An older release must not read a pending stop as permission to restore.
+	if c.DisablePending {
+		return 4
+	}
 	version := 1
 	if len(c.Names) != 0 {
 		return 3

@@ -18,10 +18,10 @@ import (
 )
 
 const smbAccountName = "USBLink"
-const smbAccountMarker = "USB Link SMB-only account / v1"
 
 type smbAccount struct {
 	Name, SID       string
+	CreationID      string `json:",omitempty"`
 	Password        []byte
 	PendingPassword []byte
 }
@@ -104,8 +104,11 @@ func loadSMBAccountLocked() (smbAccount, error) {
 	if e = readRemote(p, &a); e != nil {
 		return a, e
 	}
-	if ValidateSMBAccountName(a.Name) != nil || a.SID == "" || len(a.Password) == 0 || len(a.Password) > 8192 || len(a.PendingPassword) > 8192 {
+	if ValidateSMBAccountName(a.Name) != nil || !validSMBAccountCreation(a.SID, a.CreationID) || len(a.Password) == 0 || len(a.Password) > 8192 || len(a.PendingPassword) > 8192 || a.SID == "" && len(a.PendingPassword) != 0 {
 		return a, fmt.Errorf("SMB_ACCOUNT_RECEIPT_INVALID")
+	}
+	if e = pinPendingSMBAccount(p, &a); e != nil {
+		return a, e
 	}
 	if e = recoverSMBAccountRename(&a); e != nil {
 		return a, e
@@ -149,7 +152,7 @@ func verifySMBAccount(a smbAccount) error {
 		return fmt.Errorf("SMB_ACCOUNT_QUERY_FAILED: %d", rc)
 	}
 	defer free()
-	if u.Comment == nil || windows.UTF16PtrToString(u.Comment) != smbAccountMarker || u.SID.String() != a.SID {
+	if !matchesPinnedSMBAccount(a.SID, a.CreationID, u.SID.String(), windows.UTF16PtrToString(u.Comment), u.Flags&2 != 0) {
 		return fmt.Errorf("SMB_ACCOUNT_OWNERSHIP_CHANGED")
 	}
 	return nil
@@ -261,15 +264,29 @@ func updateNativeSMBAccountLocked(reset bool, password, name string) (bool, erro
 		err := CreateSMBAccount(true, password, name)
 		return err == nil, err
 	}
-	active := NativeSMBStatus().Enabled
+	nativeSMBMu.Lock()
+	config, configErr := loadNativeSMB()
+	nativeSMBMu.Unlock()
+	if configErr != nil {
+		return false, configErr
+	}
+	if config.DisablePending {
+		return false, fmt.Errorf("NATIVE_SMB_DISABLE_PENDING")
+	}
+	if len(config.Shares) == 0 {
+		// There are no owned publications to rebind. Avoid removing the USB
+		// SMB firewall rules and touching ACLs during initial account setup.
+		err := CreateSMBAccount(false, password, name)
+		return err == nil, err
+	}
+	// A receipt records the request to publish even if Windows is not serving
+	// the share yet. The live status can be false during first publication or
+	// while a disk is offline. Keep that request when rebinding the account.
 	if e := setNativeSMB(false); e != nil {
-		if active {
-			return false, errors.Join(e, setNativeSMB(true))
-		}
-		return false, e
+		return false, errors.Join(e, setNativeSMB(true))
 	}
 	saved := false
-	err := changeSMBIdentity(active, func() error {
+	err := changeSMBIdentity(true, func() error {
 		e := CreateSMBAccount(reset, password, name)
 		saved = e == nil
 		return e
@@ -336,11 +353,19 @@ func CreateSMBAccount(reset bool, customPassword string, customName string) erro
 		if rc != 2221 {
 			return fmt.Errorf("SMB_ACCOUNT_NAME_ALREADY_EXISTS")
 		}
+		var nonce [16]byte
+		if _, e = rand.Read(nonce[:]); e != nil {
+			return e
+		}
+		a = smbAccount{Name: customName, CreationID: hex.EncodeToString(nonce[:]), Password: encrypted}
+		if e = writeRemote(p, a); e != nil {
+			return e
+		}
 		// Create disabled. Failure before rights/receipt completion cannot leave
 		// a usable account with unknown credentials or interactive logon rights.
 		encoded := windows.StringToUTF16(string(password))
 		defer clear(encoded)
-		r := userInfo1{Name: windows.StringToUTF16Ptr(customName), Password: &encoded[0], Privilege: 1, Comment: windows.StringToUTF16Ptr(smbAccountMarker), Flags: 1 | 2 | 0x200 | 0x10000}
+		r := userInfo1{Name: windows.StringToUTF16Ptr(customName), Password: &encoded[0], Privilege: 1, Comment: windows.StringToUTF16Ptr(smbAccountCreationComment(a.CreationID)), Flags: 1 | 2 | 0x200 | 0x10000}
 		proc := nativeNet.NewProc("NetUserAdd")
 		if e = proc.Find(); e != nil {
 			return e
@@ -351,16 +376,7 @@ func CreateSMBAccount(reset bool, customPassword string, customName string) erro
 		if result != 0 {
 			return fmt.Errorf("SMB_ACCOUNT_CREATE_FAILED: %d field=%d", result, field)
 		}
-		u, free, rc, e = querySMBUser(customName)
-		if e != nil {
-			return e
-		}
-		if rc != 0 {
-			return fmt.Errorf("SMB_ACCOUNT_READBACK_FAILED: %d", rc)
-		}
-		a = smbAccount{Name: customName, SID: u.SID.String(), Password: encrypted}
-		free()
-		if e = writeRemote(p, a); e != nil {
+		if e = pinPendingSMBAccount(p, &a); e != nil {
 			return e
 		}
 		if e = completeSMBAccount(a); e != nil {
@@ -433,6 +449,11 @@ var smbRestrictedRights = []string{"SeDenyInteractiveLogonRight", "SeDenyRemoteI
 func completeSMBAccount(a smbAccount) error {
 	if e := verifySMBOrdinaryAccount(a); e != nil {
 		return e
+	}
+	if a.CreationID != "" {
+		if e := finishSMBAccountCreation(a); e != nil {
+			return e
+		}
 	}
 	sid, e := windows.StringToSid(a.SID)
 	if e != nil {
@@ -554,8 +575,13 @@ func removeSMBAccount() error {
 	} else if e != nil {
 		return e
 	}
-	if ValidateSMBAccountName(a.Name) != nil || a.SID == "" {
+	if ValidateSMBAccountName(a.Name) != nil || !validSMBAccountCreation(a.SID, a.CreationID) {
 		return fmt.Errorf("SMB_ACCOUNT_RECEIPT_INVALID")
+	}
+	if e = pinPendingSMBAccount(p, &a); os.IsNotExist(e) {
+		return os.Remove(p)
+	} else if e != nil {
+		return e
 	}
 	if e = recoverSMBAccountRename(&a); e != nil {
 		return e
@@ -572,7 +598,7 @@ func removeSMBAccount() error {
 		return fmt.Errorf("SMB_ACCOUNT_QUERY_FAILED: %d", rc)
 	}
 	if rc == 0 {
-		owned := u.SID.String() == a.SID && u.Comment != nil && windows.UTF16PtrToString(u.Comment) == smbAccountMarker
+		owned := matchesPinnedSMBAccount(a.SID, a.CreationID, u.SID.String(), windows.UTF16PtrToString(u.Comment), u.Flags&2 != 0)
 		free()
 		if !owned {
 			return fmt.Errorf("SMB_ACCOUNT_OWNERSHIP_CHANGED")

@@ -1,8 +1,14 @@
 package ipadncm
 
-import "fmt"
+import (
+	"fmt"
+	"suhang/usbnet/internal/app/macconnection"
+)
 
 func applicationView(r ApplicationResult, stopping bool) (title, ip, detail string) {
+	if !stopping && r.Error == "REBOOT_REQUIRED_BEFORE_RETEST" {
+		return "請重新啟動 Windows 以完成 iPad 驅動安裝", "尚未分配", "Windows 已要求重新啟動，才能完成官方 iPad USB 驅動安裝。請保存工作後重新啟動 Windows，再連接並解鎖 iPad。"
+	}
 	if r.Status == "USB_RECOVERY_MAINTENANCE" || r.Status == "USB_RECOVERY_WAITING" {
 		return "USB 恢復維護", "正常網路尚未就緒", "正在保留 USB 診斷及修復升級通道。開啟設定中的開發者調試，並保持 Mac 接線。\r\n此模式不轉發一般網路流量；目前不能串流、分享檔案或測速。\r\n恢復記錄保留，確認完成後才重新啟用一般連線。\r\n\r\n狀態：" + r.Error
 	}
@@ -132,6 +138,9 @@ func applicationView(r ApplicationResult, stopping bool) (title, ip, detail stri
 	if r.Error == "APPLE_USB_DEVICE_NOT_READY" {
 		detail = "蘋果通信尚未就緒。程式會對暫時性失敗自動重試；請保持連接並解鎖 iPad。若自動重試已用完，可在設備就緒後按「重試連線」。\r\n\r\n" + detail
 	}
+	if r.Error == "IPAD_OFFICIAL_DRIVER_BINDING_NOT_READY" || r.Error == "OFFICIAL_DRIVER_NOT_SELECTED" {
+		detail = "Windows 尚未確認 iPad 已切換至官方 Apple USB 驅動。請保持 iPad 解鎖，重新插接後再試。\r\n\r\n" + detail
+	}
 	if r.Error == "APPLICATION_SHARED_HOST_UNAVAILABLE" {
 		detail = "Windows 的共享網路地址 10.6.9.1 尚未就緒，程式會在背景自動準備，完成後繼續連線；不需要重開程式。\r\n此問題與是否點選「信任」無關；不會改用其他地址。\r\n\r\n" + detail
 	}
@@ -151,6 +160,9 @@ func formatTransfer(n uint64) string {
 }
 
 func macApplicationView(r ApplicationResult, stopping bool) (title, ip, detail string) {
+	if !stopping && r.Status == macconnection.MacDriverRestartRequired {
+		return "請重新啟動 Windows 以完成 Mac 驅動安裝", "尚未分配", "Windows 已要求重新啟動才能完成 Mac USB 網路驅動安裝。請保存工作後重新啟動 Windows，再連接 Mac。"
+	}
 	if r.Status == "WAITING_SHARED_HOST" {
 		return "正在等候共享網卡 · 將自動繼續", "10.6.9.1", "程式會在背景自動準備共享網路，完成後繼續 Mac USB 連線；不需要重開程式。"
 	}
@@ -216,6 +228,8 @@ func connectionSubtitle(r ApplicationResult) string {
 		return "等候 USB 裝置"
 	}
 	switch r.Status {
+	case macconnection.MacDriverRestartRequired:
+		return "Mac · 等候重新啟動 Windows"
 	case "WAITING_SHARED_HOST":
 		return kind + " · 等候共享網卡"
 	case "USB_RECOVERY_MAINTENANCE", "USB_RECOVERY_WAITING":

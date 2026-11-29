@@ -115,7 +115,7 @@ func updateNativeGuestSharesLocked(c *nativeSMBConfiguration, guest string) erro
 			if grantError != nil {
 				return grantError
 			}
-			return updateSMBRootGrants(s.ID, s.Path, sids, true)
+			return updateSMBRootGrants(s.ID, s.Path, sids)
 		}, func() error {
 			if !exists || targetDescriptor {
 				return nil

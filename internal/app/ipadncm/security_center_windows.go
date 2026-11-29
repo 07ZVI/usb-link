@@ -35,6 +35,12 @@ type desktopRequest struct {
 	Protocol      string `json:"protocol,omitempty"`
 	Remote        string `json:"remote,omitempty"`
 	Port          uint16 `json:"port,omitempty"`
+
+	UpstreamMode string                             `json:"upstream_mode,omitempty"`
+	VPNToggle    bool                               `json:"vpn_toggle,omitempty"`
+	VPNRules     []usbgateway.VPNRule               `json:"vpn_rules,omitempty"`
+	Enabled      bool                               `json:"enabled,omitempty"`
+	Applications []usbgateway.AppNetworkApplication `json:"applications,omitempty"`
 }
 
 var applicationFirewall struct {
@@ -101,6 +107,12 @@ func securityDesktopAction(action string) bool {
 	return false
 }
 func desktopRequestResultEvent(action string) string {
+	if vpnDesktopAction(action) {
+		return "vpn"
+	}
+	if appNetworkDesktopAction(action) {
+		return "app-network"
+	}
 	if opensshDesktopAction(action) {
 		return "openssh"
 	}
@@ -143,7 +155,12 @@ func (u *modernUI) securityAction(v desktopRequest) bool {
 		go func() {
 			defer observations.Done()
 			nodes, err := deviceguard.Inventory(ctx)
-			devices, deviceError = deviceguard.USBList(nodes, err == nil)
+			if err != nil {
+				deviceError = err
+				devices = []securitypolicy.DeviceRecord{}
+				return
+			}
+			devices, deviceError = deviceguard.USBList(nodes, true)
 			if deviceError != nil {
 				devices = []securitypolicy.DeviceRecord{}
 				return

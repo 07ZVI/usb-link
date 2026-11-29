@@ -8,6 +8,27 @@ import (
 	"testing"
 )
 
+func TestSetupReleaseChoiceRejectsDowngradeAndDifferentSameVersionBytes(t *testing.T) {
+	for _, tc := range []struct {
+		version, hash, want string
+		readsHash           bool
+	}{
+		{"0.10.81", "same", "INSTALL_DOWNGRADE_USE_UNINSTALL_FIRST", false},
+		{"0.10.82", "different", "INSTALL_SAME_VERSION_CHANGED", true},
+		{"0.10.82", "same", "", true},
+		{"0.10.83", "different", "", false},
+	} {
+		read := false
+		err := checkSetupReleaseVersion("0.10.82", "same", tc.version, func() (string, error) {
+			read = true
+			return tc.hash, nil
+		})
+		if read != tc.readsHash || tc.want == "" && err != nil || tc.want != "" && (err == nil || err.Error() != tc.want) {
+			t.Fatalf("%+v: err=%v read=%v", tc, err, read)
+		}
+	}
+}
+
 func TestRollbackAndIncompletePhasesCannotReportInstalled(t *testing.T) {
 	for _, p := range []InstallationPhase{InstallStaged, InstallQuiescing, InstallPreviousBound, InstallPublished, InstallStarted, InstallAccepted, InstallCleaning, InstallRestoring, InstallRolledBack} {
 		if installationOutcomeError(InstallationTransaction{Phase: p}) == nil {

@@ -209,11 +209,31 @@ func run(args []string, output io.Writer) error {
 	restartStatus := fs.Bool("restart-status", false, "read the current developer software restart result")
 	cancelUpdate := fs.Bool("cancel", false, "cancel only the current authenticated idle staged update")
 	stageOnly := fs.Bool("stage-only", false, "stage signed bytes without requesting installation")
+	vpnProbe := fs.Bool("vpn-probe", false, "probe Mac USB VPN upstream from Windows")
+	vpnOn := fs.Bool("vpn-on", false, "enable Mac USB VPN on Windows")
+	vpnOff := fs.Bool("vpn-off", false, "disable Mac USB VPN on Windows")
+	vpnPort := fs.Uint("vpn-port", 0, "optional upstream port for vpn-probe/vpn-on")
+	vpnMode := fs.String("vpn-mode", "", "optional upstream mode (ss, socks5 or ipad-socks5)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments")
+	}
+	vpnOps := 0
+	for _, on := range []bool{*vpnProbe, *vpnOn, *vpnOff} {
+		if on {
+			vpnOps++
+		}
+	}
+	if vpnOps > 1 || *vpnPort > 65535 || (*vpnMode != "" && *vpnMode != "ss" && *vpnMode != "socks5" && *vpnMode != "ipad-socks5") {
+		return fmt.Errorf("invalid vpn flags")
+	}
+	vpnFlag := vpnOps == 1 || *vpnPort != 0 || *vpnMode != ""
+	if vpnFlag {
+		if vpnOps != 1 || *status || *cancelUpdate || *stageOnly || *restart || *restartStatus || *init != "" || *key != "" || *exe != "" || *manifest != "" || *version != "" {
+			return fmt.Errorf("choose one of vpn-probe, vpn-on, or vpn-off with optional vpn-port, vpn-mode and connection")
+		}
 	}
 	restartFlag, mixedRestart := false, false
 	fs.Visit(func(f *flag.Flag) {
@@ -243,7 +263,7 @@ func run(args []string, output io.Writer) error {
 		}
 		return sign(*key, *exe, *version, *manifest)
 	}
-	if !restartFlag && (*version != "" || *status && *cancelUpdate || (*status || *cancelUpdate) && (*stageOnly || *exe != "" || *manifest != "") || !*status && !*cancelUpdate && (*exe == "" || *manifest == "")) {
+	if !restartFlag && !vpnFlag && (*version != "" || *status && *cancelUpdate || (*status || *cancelUpdate) && (*stageOnly || *exe != "" || *manifest != "") || !*status && !*cancelUpdate && (*exe == "" || *manifest == "")) {
 		return fmt.Errorf("choose status, cancel, or a signed manifest and installer")
 	}
 	if runtime.GOOS != "darwin" {
@@ -267,6 +287,28 @@ func run(args []string, output io.Writer) error {
 	}
 	c, closeClient := newClient(inv)
 	defer closeClient()
+	if vpnFlag {
+		op := "probe"
+		if *vpnOn {
+			op = "enable"
+		} else if *vpnOff {
+			op = "disable"
+		}
+		payload := map[string]any{"op": op}
+		if *vpnPort != 0 {
+			payload["port"] = uint16(*vpnPort)
+		}
+		if *vpnMode != "" {
+			payload["upstream_mode"] = *vpnMode
+		}
+		raw, _ := json.Marshal(payload)
+		resp, err := c.request(ctx, "POST", "/v1/vpn-test", bytes.NewReader(raw), "", 0)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(output, string(resp))
+		return err
+	}
 	if *restartStatus {
 		return readSoftwareRestart(ctx, c.request, output)
 	}

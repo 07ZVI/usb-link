@@ -23,7 +23,7 @@ func Valid(t Timing) bool {
 		}
 	}
 	switch t.Stage {
-	case "login-source-verified", "login-self-source-pinned", "login-service-start-verified", "login-service-bound", "show-request", "payload-verified", "renderer-started", "renderer-opened", "existing-renderer-show-queued", "renderer-main", "renderer-app-initialize", "renderer-theme-ready", "renderer-dashboard-create", "renderer-dashboard-ready", "renderer-first-managed-draw":
+	case "login-source-verified", "login-self-source-pinned", "login-service-start-verified", "login-service-bound", "show-request", "payload-verified", "renderer-started", "renderer-opened", "existing-renderer-show-queued", "window-shown", "renderer-main", "renderer-app-initialize", "renderer-theme-ready", "renderer-dashboard-create", "renderer-dashboard-ready", "renderer-first-managed-draw":
 		return true
 	}
 	return false

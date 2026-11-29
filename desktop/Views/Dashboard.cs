@@ -20,11 +20,13 @@ public sealed partial class Dashboard : Window
     string WindowsHostIp = "10.6.9.1", ShareUrl = SMBServerAddress;
 
     readonly TextBlock addressValue = Label("10.6.9.1", Scale.Hero, FontWeight.SemiBold), shareUrlValue = Label(SMBServerAddress, Scale.Body);
-    readonly TextBlock versionText = Label(Program.Preview ? "預覽" : "正在核對版本", Scale.Subheadline, key: "Muted");
+    readonly TextBlock versionText = Label(Program.Preview ? "預覽" : "正在核對版本", Scale.Caption, FontWeight.Medium, "Muted");
     readonly StatusPill chip = new("等候裝置");
     TextBlock chipText => chip.Label;
+    readonly Border headerDot = new() { Width = 7, Height = 7, CornerRadius = new CornerRadius(3.5), VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock headerPeerCount = Label("待命", Scale.Caption, FontWeight.Medium, "Muted");
     readonly TextBlock notice = Label("", Scale.Secondary), shareStatus = Label("請先連接 USB 裝置", Scale.Secondary, key: "Muted");
-    readonly Border noticeBar = new() { CornerRadius = new CornerRadius(Scale.ControlRadius), Padding = new Thickness(Scale.Medium, Scale.Snug), IsVisible = false };
+    readonly Border noticeBar = new() { CornerRadius = new CornerRadius(Scale.ControlRadius), Padding = new Thickness(Scale.Medium, Scale.Snug), BorderThickness = new Thickness(1), IsVisible = false };
     DeviceStatusView macStatus = null!, ipadStatus = null!;
     readonly ToggleSwitch shareToggle = Switch(), startup = Switch(), networkOnly = Switch();
     readonly TextBlock networkOnlyStatus = Label("", Scale.Caption, key: "Subtle");
@@ -39,7 +41,7 @@ public sealed partial class Dashboard : Window
     PageHost? detailWindow;
     string detailText = "";
     bool shareEnabled, shareReady, nativeSMB;
- string nativeAccount="", shareProblem="";
+    string nativeAccount = "", shareProblem = "";
     readonly bool preview = Program.Preview;
     bool backendEnded;
     readonly TextBlock automaticIsolationStatus = Label("", Scale.Secondary, key: "Muted"), programExitStatus = Label("", Scale.Secondary, key: "Warn");
@@ -50,17 +52,18 @@ public sealed partial class Dashboard : Window
 
     bool KeepInTray => !preview && !Program.NoBackendReader && OperatingSystem.IsWindows();
 
-    readonly TextBlock totalThroughputValue = Label("0.0 MB/s", Scale.Title1, FontWeight.Bold),
-        totalThroughputState = Label("待命", Scale.Caption, key: "Subtle"),
+    readonly TextBlock totalThroughputValue = Label("0.00", Scale.Title1, FontWeight.Bold),
+        totalThroughputState = Label("MB/s · 等待傳輸", Scale.Caption, key: "Subtle"),
         ratioMacText = Label("Mac 0%", Scale.Caption, key: "Subtle"),
         ratioIpadText = Label("iPad 0%", Scale.Caption, key: "Subtle"),
-        chartReadout = Label("MB/s · 傳送與接收合計", Scale.Callout, key: "Subtle"),
+        chartReadout = Label("MB/s · 上下行合計", Scale.Callout, key: "Subtle"),
         smbQuickStatus = Label("請先連接 USB 裝置", Scale.Secondary, key: "Muted"),
-        smbQuickUrl = Label(SMBServerAddress, Scale.Secondary, key: "Accent");
-    readonly Border ratioMacBar = new() { Height = 3, CornerRadius = new CornerRadius(1.5), HorizontalAlignment = HorizontalAlignment.Stretch },
-        ratioIpadBar = new() { Height = 3, CornerRadius = new CornerRadius(1.5), HorizontalAlignment = HorizontalAlignment.Stretch };
-    readonly Grid ratioTrack = new() { ColumnDefinitions = new ColumnDefinitions("0*,2,100*"), Height = 3 };
+        smbQuickUrl = Label(SMBServerAddress, Scale.Secondary, FontWeight.Medium, "Accent");
+    readonly Border ratioMacBar = new() { Height = 6, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Stretch },
+        ratioIpadBar = new() { Height = 6, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Stretch };
+    readonly Grid ratioTrack = new() { ColumnDefinitions = new ColumnDefinitions("0*,2,100*"), Height = 6 };
     readonly ToggleSwitch smbQuickToggle = Switch();
+    Border leftBento = null!, peersBento = null!, servicesBento = null!;
     Grid leftColumn = null!, rightColumn = null!;
 
     // ---------- backend bridge ----------
@@ -69,7 +72,7 @@ public sealed partial class Dashboard : Window
     {
         if (backendUnavailable && action != "stop") return;
         if (preview) { SetNotice("介面預覽，不會執行系統操作。"); return; }
-        DesktopClient.SendRaw(JsonSerializer.Serialize(new { action })); 
+        DesktopClient.SendRaw(JsonSerializer.Serialize(new { action }));
     }
     void Copy(string value, string what) => Copy(value, what, showValue: true);
     async void Copy(string value, string what, bool showValue)
@@ -85,23 +88,23 @@ public sealed partial class Dashboard : Window
 
     public Dashboard()
     {
-        Title = "USB Link"; Width = 1040; Height = 700; MinWidth = 520; MinHeight = 420;
+        Title = "USB Link"; Width = 1080; Height = 720; MinWidth = 520; MinHeight = 420;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         WindowFit.Attach(this, 520, 420, customChrome: UsesCustomTitleBar, placeOnOpen: false);
         ConfigureWindowChrome();
+        AttachGlobalShortcuts();
         PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty || e.Property == IsVisibleProperty) SyncTaskManager(); };
         FontFamily = new FontFamily(Palette.FontStack);
-        // Each page tints the whole window (see Shell.cs), so the background is a solid token rather than Mica.
         this.Res(BackgroundProperty, "PageHome");
 
-        noticeBar.Res(Border.BackgroundProperty, "AccentSoft");
+        noticeBar.Res(Border.BackgroundProperty, "AccentSoft").Res(Border.BorderBrushProperty, "Stroke");
         Avalonia.Automation.AutomationProperties.SetName(shareToggle, "檔案共享");
         Avalonia.Automation.AutomationProperties.SetName(smbQuickToggle, "SMB 快速共享");
         Avalonia.Automation.AutomationProperties.SetName(startup, "登入 Windows 後自動啟動");
         Avalonia.Automation.AutomationProperties.SetName(networkOnly, "僅保留網路連線");
         Avalonia.Automation.AutomationProperties.SetName(networkOnlyStatus, "僅保留網路連線狀態");
         networkOnlyStatus.TextWrapping = TextWrapping.Wrap; networkOnlyStatus.TextTrimming = TextTrimming.None; networkOnlyStatus.IsVisible = false;
-        noticeBar.Child = Row(8, Icons.Make(Icons.Info, 16, "Accent"), notice);
+        noticeBar.Child = Row(8, Icons.Make(Icons.Info, 15, "Accent"), notice);
 
         root.RowDefinitions = new RowDefinitions("Auto,12,*");
         root.Margin = new Thickness(Scale.Margin, UsesCustomTitleBar ? 8 : Scale.Margin, Scale.Margin, Scale.Margin);
@@ -113,13 +116,15 @@ public sealed partial class Dashboard : Window
         body.Children.Add(leftColumn);
         body.Children.Add(rightColumn);
         backendFailure.Res(TextBlock.ForegroundProperty, "Warn");
-        backendFailureBanner = new Border { CornerRadius = new CornerRadius(Scale.ControlRadius), Padding = new Thickness(Scale.Inset, Scale.Medium), Child = Columns("Auto,12,*", Icons.Make(Icons.Info, Scale.IconControl, "Warn"), Gap(), backendFailure) };
-        backendFailureBanner.IsVisible = false;
+        backendFailureBanner = new Border
+        {
+            CornerRadius = new CornerRadius(Scale.ControlRadius + 2), BorderThickness = new Thickness(1),
+            Padding = new Thickness(Scale.Inset, Scale.Medium),
+            Child = Columns("Auto,12,*", Icons.Make(Icons.Warning, Scale.IconControl, "Warn"), Gap(), backendFailure),
+            IsVisible = false
+        }.Res(Border.BackgroundProperty, "WarnSoft").Res(Border.BorderBrushProperty, "Stroke");
         bodyScroll.Content = bodyHost = Column(Scale.Gutter, backendFailureBanner, body);
-        // Fill the available width up to BodyMaxWidth so responsive device rows
-        // measure against the viewport rather than their own compact content.
         bodyHost.MaxWidth = BodyMaxWidth; bodyHost.HorizontalAlignment = HorizontalAlignment.Stretch; bodyHost.VerticalAlignment = VerticalAlignment.Center;
-        // A wide window shows both columns at full height instead of leaving a gap above the footer.
         bodyScroll.PropertyChanged += (_, e) => { if (e.Property == ScrollViewer.ViewportProperty) ScheduleFit(); };
         backendFailureBanner.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) ScheduleFit(); };
         footerControl = Footer();
@@ -129,14 +134,38 @@ public sealed partial class Dashboard : Window
         AddAt(root, pages, 2);
         SelectNav("home");
 
-        // Keep controls in device-independent units so Windows DPI remains the
-        // only scale. Reflow and scroll when the logical work area is smaller.
         UpdateResponsiveLayout();
         Content = root;
         SizeChanged += (_, _) => UpdateResponsiveLayout();
 
-        shareToggle.Click += (_, _) => { Send(shareEnabled ? "share-off" : "share-on"); shareToggle.IsChecked = shareEnabled; };
-        smbQuickToggle.Click += (_, _) => { Send(shareEnabled ? "share-off" : "share-on"); smbQuickToggle.IsChecked = shareEnabled; };
+        shareToggle.Click += (_, _) => {
+            var next = !shareEnabled;
+            Send(next ? "share-on" : "share-off");
+            if (!preview) {
+                shareToggle.IsChecked = smbQuickToggle.IsChecked = next;
+                shareStatus.Text = smbQuickStatus.Text = next ? "正在開啟共享…" : "正在關閉共享…";
+                shareStatus.Res(TextBlock.ForegroundProperty, "Busy");
+                smbQuickStatus.Res(TextBlock.ForegroundProperty, "Busy");
+            } else {
+                shareToggle.IsChecked = shareEnabled;
+            }
+        };
+        smbQuickToggle.Click += (_, _) => {
+            var next = !shareEnabled;
+            Send(next ? "share-on" : "share-off");
+            if (!preview) {
+                shareToggle.IsChecked = smbQuickToggle.IsChecked = next;
+                shareStatus.Text = smbQuickStatus.Text = next ? "正在開啟共享…" : "正在關閉共享…";
+                shareStatus.Res(TextBlock.ForegroundProperty, "Busy");
+                smbQuickStatus.Res(TextBlock.ForegroundProperty, "Busy");
+            } else {
+                smbQuickToggle.IsChecked = shareEnabled;
+            }
+        };
+        Avalonia.Automation.AutomationProperties.SetName(vpnQuickToggle, "經 USB 代理 聯網");
+        Avalonia.Automation.AutomationProperties.SetName(sshQuickToggle, "OpenSSH (sshd)");
+        vpnQuickToggle.IsCheckedChanged += (_, _) => ToggleVPNQuick();
+        sshQuickToggle.IsCheckedChanged += (_, _) => ToggleSSHQuick();
         startup.Click += (_, _) => {
             if (preview) { Send("startup-on"); return; }
             if (startupPendingID != "") return;
@@ -147,7 +176,6 @@ public sealed partial class Dashboard : Window
             DesktopClient.SendRaw(JsonSerializer.Serialize(new {
                 action = startupRequested ? "startup-on" : "startup-off", id = startupPendingID
             }));
-            
         };
         networkOnly.Click += (_, _) => {
             if (preview) { networkOnly.IsChecked = networkOnlyEnabled; return; }
@@ -160,7 +188,7 @@ public sealed partial class Dashboard : Window
                 action = networkOnlyRequested ? "network-only-on" : "network-only-off", id = networkOnlyPendingID
             }));
         };
-        Opened += (_, _) => { PreviewWindowArgs(); UpdateResponsiveLayout(); if (!preview) { DesktopClient.SendRaw("{\"action\":\"ready\"}");  } if (Program.SecurityPreview) SeedSecurityPreview(); if (Program.SecuritySmoke) Dispatcher.UIThread.Post(RunSecuritySmoke, DispatcherPriority.Background); if (Program.SMBWireSmoke) Dispatcher.UIThread.Post(OpenSMBManager, DispatcherPriority.Background); if (Program.ConnectionSmoke) Dispatcher.UIThread.Post(RunConnectionSmoke, DispatcherPriority.Background); if (Program.SecurityWireSmoke) Dispatcher.UIThread.Post(StartSecurityWireSmoke, DispatcherPriority.Background); if (Program.ProcessPreview) Dispatcher.UIThread.Post(() => OpenSecurity(TasksTab), DispatcherPriority.Background); if (Program.ProcessSmoke) Dispatcher.UIThread.Post(RunProcessSmoke, DispatcherPriority.Background); };
+        Opened += (_, _) => { PreviewWindowArgs(); UpdateResponsiveLayout(); if (!preview && !Program.StartHidden) { DesktopClient.Send(new { action = "ready" }); RefreshOverviewData(); } if (Program.SecurityPreview) SeedSecurityPreview(); if (Program.SecuritySmoke) Dispatcher.UIThread.Post(RunSecuritySmoke, DispatcherPriority.Background); if (Program.SMBWireSmoke) Dispatcher.UIThread.Post(OpenSMBManager, DispatcherPriority.Background); if (Program.ConnectionSmoke) Dispatcher.UIThread.Post(RunConnectionSmoke, DispatcherPriority.Background); if (Program.SecurityWireSmoke) Dispatcher.UIThread.Post(StartSecurityWireSmoke, DispatcherPriority.Background); if (Program.ProcessPreview) Dispatcher.UIThread.Post(() => OpenSecurity(TasksTab), DispatcherPriority.Background); if (Program.ProcessSmoke) Dispatcher.UIThread.Post(RunProcessSmoke, DispatcherPriority.Background); };
         Closed += (_, _) => CancelProgramExitConfirmation();
 
         ApplyConnectionSummary(0);
@@ -175,12 +203,9 @@ public sealed partial class Dashboard : Window
     Control hero = null!;
     Border hostCard = null!, settingsBorder = null!;
     Grid connectionColumn = null!, settingsList = null!;
-    // Density levels: 0 roomy, 1 compact, 2 dense. Each column picks the roomiest level whose natural height fits
-    // the window, so the dashboard needs no scrolling; the ScrollViewer is only the fallback below the densest level.
     int leftDensity = -1, rightDensity = -1, chromeDensity = -1;
     bool fitting, fitScheduled;
 
-    // Density changes re-measure the body, which must not happen inside the layout pass that reports the viewport.
     void ScheduleFit()
     {
         if (fitScheduled) return;
@@ -188,10 +213,8 @@ public sealed partial class Dashboard : Window
         Dispatcher.UIThread.Post(() => { fitScheduled = false; FitBodyToViewport(); }, DispatcherPriority.Loaded);
     }
 
-    const double BodyMaxWidth = 1120, ChartMin = 140, ChartMax = 400, ChartCompact = 200;
+    const double BodyMaxWidth = 1160, ChartMin = 140, ChartMax = 400, ChartCompact = 200;
 
-    /// Settles the layout for the current viewport: synchronous, so smoke tests can call it after resizing.
-    /// Every section keeps its natural height; the roomiest density whose total fits the window wins.
     internal void FitBodyToViewport()
     {
         if (fitting) return;
@@ -203,7 +226,6 @@ public sealed partial class Dashboard : Window
             var available = Math.Max(0, bodyScroll.Viewport.Height - banner);
             if (compactLayout == false && available > 0 && bodyScroll.Viewport.Width > 0)
             {
-                // Measure each density with the chart at its minimum; the chart then takes whatever height is left.
                 trafficChart.Height = ChartMin;
                 var natural = 0.0;
                 for (var level = 0; level <= 2; level++)
@@ -219,7 +241,6 @@ public sealed partial class Dashboard : Window
         finally { fitting = false; }
     }
 
-    /// New content (a benchmark result, a notice) can make the sections taller; tighten again only then.
     void RefitIfOverflow()
     {
         if (compactLayout != false || (leftDensity >= 2 && rightDensity >= 2)) return;
@@ -227,25 +248,27 @@ public sealed partial class Dashboard : Window
         if (body.DesiredSize.Height > bodyScroll.Viewport.Height - banner + .5) FitBodyToViewport();
     }
 
-    /// Outer margins and row gaps follow the window height alone, so they cannot feed back into the measuring.
     void ApplyChrome()
     {
         var level = compactLayout != false ? 0 : ClientSize.Height < 600 ? 2 : ClientSize.Height < 720 ? 1 : 0;
         if (level == chromeDensity) return;
         chromeDensity = level;
         var custom = UsesCustomTitleBar;
-        root.Margin = new Thickness(Scale.Margin, custom ? 8 : level == 2 ? Scale.Medium : Scale.Margin, Scale.Margin, level == 2 ? Scale.Medium : Scale.Margin);
-        root.RowDefinitions = new RowDefinitions(level switch { 0 => "Auto,16,*", 1 => "Auto,12,*", _ => "Auto,8,*" });
-        overview.RowDefinitions = new RowDefinitions(level switch { 0 => "*,12,Auto", 1 => "*,8,Auto", _ => "*,8,Auto" });
+        root.Margin = new Thickness(Scale.Margin, custom ? 8 : level == 2 ? Scale.Medium : Scale.Margin, Scale.Margin, level == 2 ? Scale.Small : Scale.Margin);
+        root.RowDefinitions = new RowDefinitions(level switch { 0 => "Auto,14,*", 1 => "Auto,10,*", _ => "Auto,6,*" });
+        overview.RowDefinitions = new RowDefinitions(level switch { 0 => "*,10,Auto", 1 => "*,8,Auto", _ => "*,6,Auto" });
     }
 
     void ApplyLeft(int level)
     {
         if (leftDensity == level) return;
         leftDensity = level;
-        bodyHost.Spacing = level switch { 0 => Scale.Large, 1 => Scale.Medium, _ => Scale.Small };
-        hostCard.Padding = new Thickness(0, level == 0 ? Scale.Tight : 0, 0, level == 0 ? Scale.Medium : Scale.Small);
+        bodyHost.Spacing = level switch { 0 => Scale.Regular, 1 => Scale.Medium, _ => Scale.Small };
+        var cardPad = level switch { 0 => 18, 1 => 12, _ => 8 };
+        leftBento.Padding = new Thickness(cardPad, level == 0 ? 16 : cardPad, cardPad, level == 0 ? 14 : cardPad);
+        hostCard.Padding = new Thickness(0, 0, 0, level == 0 ? Scale.Small : Scale.Tight);
         heroDevices.IsVisible = level < 2;
+        overviewUsbScroll.MaxHeight = level == 0 ? 74 : level == 1 ? 54 : 38;
         macStatus.SetDensity(level); ipadStatus.SetDensity(level);
     }
 
@@ -253,6 +276,10 @@ public sealed partial class Dashboard : Window
     {
         if (rightDensity == level) return;
         rightDensity = level;
+        var pad = level switch { 0 => 16, 1 => 12, _ => 8 };
+        peersBento.Padding = new Thickness(pad, level == 0 ? 8 : 4);
+        servicesBento.Padding = new Thickness(pad, level == 0 ? 10 : 6);
+        rightColumn.RowDefinitions = new RowDefinitions(level switch { 0 => "Auto,12,Auto", 1 => "Auto,8,Auto", _ => "Auto,6,Auto" });
         RebuildBodyGrid();
     }
 
@@ -275,8 +302,8 @@ public sealed partial class Dashboard : Window
     void RebuildBodyGrid()
     {
         if (compactLayout is not { } compact) return;
-        body.ColumnDefinitions = new ColumnDefinitions(compact ? "*" : "7*,36,5*");
-        body.RowDefinitions = new RowDefinitions(compact ? "Auto,20,Auto" : "Auto");
+        body.ColumnDefinitions = new ColumnDefinitions(compact ? "*" : "7*,16,5.2*");
+        body.RowDefinitions = new RowDefinitions(compact ? "Auto,16,Auto" : "Auto");
         Grid.SetColumn(leftColumn, 0); Grid.SetRow(leftColumn, 0);
         Grid.SetColumn(rightColumn, compact ? 0 : 2); Grid.SetRow(rightColumn, compact ? 2 : 0);
     }
@@ -290,12 +317,10 @@ public sealed partial class Dashboard : Window
             while ((line = await input.ReadLineAsync()) != null)
             {
                 using var json = JsonDocument.Parse(line);
-                // Bound queued UI work even when a large list is being laid out.
-                // Keep the document alive until the ordered update completes.
                 await Dispatcher.UIThread.InvokeAsync(() => Update(json.RootElement), DispatcherPriority.Background);
             }
         }
-        catch (Exception) { /* A broken parent pipe ends only the renderer. */ }
+        catch (Exception) { }
         finally { Dispatcher.UIThread.Post(() => { backendEnded = true; Close(); }); }
     }
 
@@ -309,10 +334,37 @@ public sealed partial class Dashboard : Window
         base.OnClosing(e);
     }
 
+    internal void PrepareHidden()
+    {
+        ApplyTemplate();
+        Measure(new Size(Width, Height));
+        DesktopClient.Send(new { action = "ready" });
+    }
+
+    bool overviewRefreshed;
+    void RefreshOverviewData()
+    {
+        if (preview || overviewRefreshed) return;
+        overviewRefreshed = true;
+        RequestVPN("vpn-refresh");
+        SSHRequest("openssh-refresh");
+        SendSecurity(new { action = "security-refresh" });
+    }
+
+    void ShowFromTray(string requestID)
+    {
+        ShowInTaskbar = true;
+        Show();
+        WindowState = WindowState.Normal;
+        WindowFit.Refit(this);
+        Activate();
+        RefreshOverviewData();
+        if (requestID.Length > 0 && IsVisible)
+            DesktopClient.Send(new { action = "window-shown", id = requestID });
+    }
+
     void HideToTray()
     {
-        // Close owned editors to stop their polling and clear revealed passwords.
-        // Only the already-built dashboard remains resident for the next tray click.
         foreach (var window in OwnedWindows.ToArray()) window.Close();
         CloseAllPages();
         Hide();
@@ -326,18 +378,37 @@ public sealed partial class Dashboard : Window
         var mark = new Image { Width = 28, Height = 28, Stretch = Stretch.Uniform,
             Source = new Avalonia.Media.Imaging.Bitmap(brandStream) };
 
-        var version = new Border { Padding = new Thickness(0), Child = versionText, VerticalAlignment = VerticalAlignment.Center };
+        var version = new Border
+        {
+            Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(99),
+            Child = versionText, VerticalAlignment = VerticalAlignment.Center
+        }.Res(Border.BackgroundProperty, "IdleSoft");
+        headerDot.Res(Border.BackgroundProperty, "Idle");
+        headerStatusBadge = new Border
+        {
+            Padding = new Thickness(8, 2), CornerRadius = new CornerRadius(99), BorderThickness = new Thickness(1),
+            Cursor = new Cursor(StandardCursorType.Hand), IsVisible = false, VerticalAlignment = VerticalAlignment.Center,
+            Child = Row(5, headerDot, headerPeerCount)
+        }.Res(Border.BackgroundProperty, "Field").Res(Border.BorderBrushProperty, "Stroke");
+        ToolTip.SetTip(headerStatusBadge, "返回連線總覽");
+        headerStatusBadge.PointerPressed += (_, e) => { if (e.GetCurrentPoint(headerStatusBadge).Properties.IsLeftButtonPressed) { ShowOverview(); e.Handled = true; } };
+
         var name = Label("USB Link", Scale.Title3, FontWeight.SemiBold);
-        var brand = Row(12, mark, name, version);
+        var brand = Row(10, mark, name, version, headerStatusBadge);
         brand.HorizontalAlignment = HorizontalAlignment.Left;
         var nav = NavBar();
-        // Brand on the left, the switcher centered on the whole bar; the name gives way first when the window narrows.
-        SizeChanged += (_, _) => { name.IsVisible = version.IsVisible = ClientSize.Width >= 900; };
-        return WithWindowChrome(new Panel { Children = { brand, nav } });
+        var quick = QuickJumpTrigger();
+        quick.HorizontalAlignment = HorizontalAlignment.Right;
+        quick.Margin = new Thickness(0, 0, 8, 0);
+        SizeChanged += (_, _) =>
+        {
+            name.IsVisible = version.IsVisible = ClientSize.Width >= 880;
+            quick.IsVisible = ClientSize.Width >= 980;
+            headerStatusBadge.IsVisible = current != null && ClientSize.Width >= 920;
+        };
+        return WithWindowChrome(new Panel { Children = { brand, nav, quick } });
     }
 
-    /// The overview has no cards: a hero line (the host address every device dials, who is connected, the planet),
-    /// one shared traffic chart, and one borderless row per device.
     Control HeroCard()
     {
         addressValue.FontWeight = FontWeight.Bold; addressValue.LetterSpacing = -1;
@@ -346,47 +417,48 @@ public sealed partial class Dashboard : Window
         addressValue.PointerPressed += (_, _) => Copy(WindowsHostIp, "主機地址");
         var copyAddress = IconButton(Icons.Copy, "複製主機地址", () => Copy(WindowsHostIp, "主機地址"));
         copyAddress.VerticalAlignment = VerticalAlignment.Center;
-        var caption = Row(Scale.Medium, Label("Windows 主機地址", Scale.Callout, FontWeight.Medium, "Muted"), chip);
-        var address = Row(Scale.Medium, addressValue, copyAddress);
+        var caption = Row(Scale.Small, Label("Windows 主機地址", Scale.Callout, FontWeight.SemiBold, "Muted"), chip);
+        var address = Row(Scale.Small, addressValue, copyAddress);
         heroDevices.TextTrimming = TextTrimming.CharacterEllipsis;
-        var text = Column(Scale.Snug, caption, address, heroDevices);
+        var text = Column(Scale.Tight, caption, address, heroDevices);
         text.VerticalAlignment = VerticalAlignment.Center;
 
-        ratioMacBar.Height = 6; ratioMacBar.Res(Border.BackgroundProperty, "Accent");
-        ratioIpadBar.Height = 6; ratioIpadBar.Res(Border.BackgroundProperty, "Olive");
+        ratioMacBar.Res(Border.BackgroundProperty, "Accent");
+        ratioIpadBar.Res(Border.BackgroundProperty, "Olive");
         ratioTrack.Children.Add(ratioMacBar);
         Grid.SetColumn(ratioIpadBar, 2); ratioTrack.Children.Add(ratioIpadBar);
-        ratioTrack.Height = 6; ratioTrack.ClipToBounds = true;
-        ratioTrack.Res(Border.BackgroundProperty, "HoverTint");
+        ratioTrack.ClipToBounds = true;
+        ratioTrack.Res(Border.BackgroundProperty, "IdleSoft");
         ratioTrack.SizeChanged += (_, _) => UpdateThroughputSummary();
 
-        var totalRow = Row(Scale.Snug, totalThroughputValue, WithMargin(totalThroughputState, new Thickness(0, 0, 0, 5)));
+        var totalRow = Row(Scale.Snug, totalThroughputValue, WithMargin(totalThroughputState, new Thickness(0, 0, 0, 4)));
         totalThroughputState.VerticalAlignment = VerticalAlignment.Bottom;
         var ratioLabels = Columns("*,Auto", ratioMacText, ratioIpadText);
-        var throughput = Column(6,
-            Label("即時總吞吐", Scale.Callout, FontWeight.Medium, "Muted"),
+        var throughput = SubCard(Column(5,
+            Label("即時總吞吐", Scale.Callout, FontWeight.SemiBold, "Muted"),
             totalRow,
             ratioTrack,
-            ratioLabels);
-        throughput.MinWidth = 196;
+            ratioLabels), new Thickness(14, 10));
+        throughput.MinWidth = 204;
         throughput.VerticalAlignment = VerticalAlignment.Center;
 
-        var grid = Columns("*,24,Auto", text, Gap(), throughput);
+        var grid = Columns("*,16,Auto", text, Gap(), throughput);
         bool? stacked = null;
         grid.SizeChanged += (_, _) => {
             var narrow = grid.Bounds.Width < 540;
             if (stacked == narrow) return;
             stacked = narrow;
-            grid.ColumnDefinitions = new ColumnDefinitions(narrow ? "*" : "*,24,Auto");
-            grid.RowDefinitions = new RowDefinitions(narrow ? "Auto,12,Auto" : "Auto");
+            grid.ColumnDefinitions = new ColumnDefinitions(narrow ? "*" : "*,16,Auto");
+            grid.RowDefinitions = new RowDefinitions(narrow ? "Auto,10,Auto" : "Auto");
             Grid.SetRow(grid.Children[1], narrow ? 1 : 0); Grid.SetColumn(grid.Children[1], narrow ? 0 : 1);
             Grid.SetRow(throughput, narrow ? 2 : 0); Grid.SetColumn(throughput, narrow ? 0 : 2);
         };
-        return hostCard = new Border { Child = grid, Padding = new Thickness(0, 0, 0, Scale.Medium) };
+        return hostCard = new Border { Child = grid, Padding = new Thickness(0, 0, 0, Scale.Small) };
     }
 
-    readonly TextBlock heroDevices = Label("尚未連接裝置", Scale.Body, key: "Muted");
+    readonly TextBlock heroDevices = Label("尚未連接裝置", Scale.Secondary, key: "Muted");
     readonly TrafficChart trafficChart = new() { Height = ChartMin };
+    readonly ScrollViewer overviewUsbScroll = new() { MaxHeight = 74, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
 
     void UpdateHeroDevices(DeviceStatusSnapshot d)
     {
@@ -424,77 +496,109 @@ public sealed partial class Dashboard : Window
         {
             chartReadout.Text = secondsAgo is int s
                 ? $"{(s == 0 ? "現在" : $"{s} 秒前")} · Mac {macVal?.ToString("0.0") ?? "—"} · iPad {ipadVal?.ToString("0.0") ?? "—"} MB/s"
-                : "MB/s · 傳送與接收合計";
+                : "MB/s · 上下行合計";
             chartReadout.Res(TextBlock.ForegroundProperty, secondsAgo.HasValue ? "Ink" : "Subtle");
         };
         Control Key(string name, string tone)
         {
             var item = new Button
             {
-                Background = Brushes.Transparent, BorderThickness = new Thickness(0),
-                Padding = new Thickness(6, 3),
-                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(8, 3),
+                CornerRadius = new CornerRadius(99),
                 Cursor = new Cursor(StandardCursorType.Hand),
                 Content = Row(Scale.Snug,
                     new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center }.Res(Border.BackgroundProperty, tone),
-                    Label(name, Scale.Callout, key: "Muted"))
-            };
+                    Label(name, Scale.Callout, FontWeight.Medium, "Ink"))
+            }.Res(Button.BackgroundProperty, "Field").Res(Button.BorderBrushProperty, "Stroke");
+            item.Classes.Add("secondary");
             ToolTip.SetTip(item, $"點擊聚焦 {name} 曲線");
             Avalonia.Automation.AutomationProperties.SetName(item, "聚焦 " + name + " 傳輸曲線");
             item.Click += (_, _) => trafficChart.FocusTone = trafficChart.FocusTone == tone ? null : tone;
             return item;
         }
-        var legend = Row(Scale.Small, Key("Mac", "Accent"), Key("iPad", "Olive"));
+        var legend = Row(Scale.Snug, Key("Mac", "Accent"), Key("iPad", "Olive"));
         legend.VerticalAlignment = VerticalAlignment.Center;
-        var title = Column(4, Label("傳輸速率", Scale.Title3, FontWeight.SemiBold), chartReadout);
+        var title = Column(2, Label("傳輸速率", Scale.Title3, FontWeight.SemiBold), chartReadout);
         var head = Columns("*,Auto", title, legend);
-        return connectionColumn = Rows("Auto,12,*", head, Gap(), trafficChart);
+        return connectionColumn = Rows("Auto,8,*", head, Gap(), trafficChart);
     }
 
-    Grid LeftBentoColumn() => Rows("Auto,Auto,16,*", hero, Rule(), Gap(), connectionCard);
+    Grid LeftBentoColumn()
+    {
+        overviewUsbScroll.Content = overviewUsbRows;
+        RenderOverviewUSBDevices([]);
+        var refreshUsb = IconButton(Icons.Retry, "重新整理 USB 裝置", () => { if (!preview) SendSecurity(new { action = "security-refresh" }); });
+        refreshUsb.Width = 24; refreshUsb.Height = 24;
+        var openUsb = Action("診斷 →", () => OpenSecurity(DiagnosticsTab));
+        openUsb.Height = 24; openUsb.Padding = new Thickness(9, 0);
+        var usbHead = Columns("*,Auto,Auto", overviewUsbCount, refreshUsb, openUsb);
+        usbHead.ColumnSpacing = 6;
+        foreach (Control c in usbHead.Children) c.VerticalAlignment = VerticalAlignment.Center;
+        var usbCard = new Border { Padding = new Thickness(0, Scale.Snug, 0, 0), Child = Column(4, usbHead, overviewUsbScroll) };
+        var inner = Rows("Auto,Auto,10,*,Auto,Auto", hero, Rule(), Gap(), connectionCard, Rule(), usbCard);
+        leftBento = Card(inner, new Thickness(18, 16, 18, 14));
+        return Rows("*", leftBento);
+    }
+
+    Control QuickServiceRow(string icon, string iconTone, string iconBg, string title, TextBlock status, ToggleSwitch toggle, string actionTitle, Action open, Control? extra = null)
+    {
+        var openBtn = Action(actionTitle, open);
+        openBtn.Height = 24; openBtn.Padding = new Thickness(9, 0);
+        var head = Columns("Auto,*,Auto,Auto",
+            IconTile.Make(icon, iconTone, iconBg, 30),
+            WithMargin(Column(1, Label(title, Scale.Body, FontWeight.SemiBold), status), new Thickness(10, 0, 6, 0)),
+            openBtn,
+            toggle);
+        head.ColumnSpacing = Scale.Snug;
+        foreach (Control c in head.Children) c.VerticalAlignment = VerticalAlignment.Center;
+        var content = extra == null ? (Control)head : Column(4, head, WithMargin(extra, new Thickness(40, 0, 0, 0)));
+        return new Border { Padding = new Thickness(0, Scale.Tight, 0, Scale.Tight), Child = content };
+    }
 
     Grid RightBentoColumn()
     {
-        smbQuickUrl.Cursor = new Cursor(StandardCursorType.Hand);
-        ToolTip.SetTip(smbQuickUrl, "點擊複製共享位址");
-        smbQuickUrl.PointerPressed += (_, _) => Copy(ShareUrl, "共享位址");
-
-        var manageShare = Action("管理共享 →", OpenSMBManager);
-        var quickHead = Columns("Auto,*,Auto",
-            Icons.Make(Icons.Folder, 18, "Accent"),
-            Column(2, Label("SMB 快速共享", Scale.Title3, FontWeight.SemiBold), smbQuickStatus),
-            smbQuickToggle);
-        quickHead.ColumnSpacing = Scale.Medium;
-        foreach (Control c in quickHead.Children) c.VerticalAlignment = VerticalAlignment.Center;
-
-        var quickFoot = Columns("*,Auto", smbQuickUrl, manageShare);
-        foreach (Control c in quickFoot.Children) c.VerticalAlignment = VerticalAlignment.Center;
-
-        var smbQuickRow = new Border
+        var urlBadge = new Border
         {
-            Padding = new Thickness(0, Scale.Medium, 0, 0),
-            Child = Column(Scale.Small, quickHead, quickFoot)
-        };
-        return Rows("Auto,Auto,Auto,Auto,Auto", macStatus.View, Rule(), ipadStatus.View, Rule(), smbQuickRow);
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 2), HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = Row(5, Icons.Make(Icons.Copy, 11, "Accent"), smbQuickUrl)
+        }.Res(Border.BackgroundProperty, "AccentSoft");
+        ToolTip.SetTip(urlBadge, "點擊複製共享位址");
+        urlBadge.PointerPressed += (_, _) => Copy(ShareUrl, "共享位址");
+
+        var smbRow = QuickServiceRow(Icons.Folder, "Accent", "AccentSoft", "SMB 快速共享", smbQuickStatus, smbQuickToggle, "管理共享 →", OpenSMBManager, urlBadge);
+        var vpnRow = QuickServiceRow(Icons.Globe, "Cyan", "IdleSoft", "經 USB 代理 聯網", vpnQuickStatus, vpnQuickToggle, "網路控制 →", () => OpenSecurity(TasksTab));
+        var sshRow = QuickServiceRow(Icons.Terminal, "Ok", "OkSoft", "OpenSSH (sshd)", sshQuickStatus, sshQuickToggle, "SSH 設定 →", () => OpenSecurity(OpenSSHTab));
+        SyncVPNQuick();
+        SyncSSHQuick();
+
+        peersBento = Card(Rows("Auto,Auto,Auto", macStatus.View, Rule(), ipadStatus.View), new Thickness(16, 8));
+        servicesBento = Card(Rows("Auto,Auto,Auto,Auto,Auto", smbRow, Rule(), vpnRow, Rule(), sshRow), new Thickness(16, 10));
+        return Rows("Auto,12,Auto", peersBento, Gap(), servicesBento);
     }
 
     Control SettingsCard()
     {
         var rows = new List<Control>();
         void Add(Control row) => rows.Add(row);
-        Add(SettingRow.Toggle(Icons.Play, "開機自動啟動", "登入 Windows 後在背景待命", startup, tone: "TileGray"));
-        Add(SettingRow.Toggle(Icons.Globe, "僅保留網路連線", "避免 iPad 出現「信任這部電腦」提示", networkOnly,
+        Add(SettingRow.Toggle(Icons.Play, "開機自動啟動", "登入 Windows 後在背景待命", startup, tone: "TileGreen"));
+        Add(SettingRow.Toggle(Icons.Usb, "僅保留網路連線", "避免 iPad 出現「信任這部電腦」提示", networkOnly,
             "封鎖 Windows 對此 iPad 的照片匯入與儲存空間瀏覽，避免出現「信任這部電腦」提示。\n關閉此開關、結束程式或解除安裝時會還原。", networkOnlyStatus, tone: "TileOrange"));
         var themeButtons = new List<(Button Btn, ThemeVariant Variant)>();
         void SyncThemeButtons()
         {
-            var current = Application.Current?.RequestedThemeVariant ?? ThemeVariant.Default;
+            var currentTheme = Application.Current?.RequestedThemeVariant ?? ThemeVariant.Default;
             foreach (var (b, v) in themeButtons)
             {
-                var active = current == v;
-                b.Res(Button.BackgroundProperty, active ? "HoverTint" : "Transparent");
-                b.Res(Button.ForegroundProperty, active ? "Ink" : "Muted");
-                b.FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal;
+                var active = currentTheme == v;
+                b.Res(Button.BackgroundProperty, active ? "PrimaryFill" : "Field");
+                b.Res(Button.BorderBrushProperty, active ? "PrimaryFill" : "Stroke");
+                if (b.Content is TextBlock lbl)
+                {
+                    lbl.Res(TextBlock.ForegroundProperty, active ? "PrimaryInk" : "Ink");
+                    lbl.FontWeight = active ? FontWeight.SemiBold : FontWeight.Medium;
+                }
             }
         }
         Button ThemeBtn(string text, ThemeVariant variant)
@@ -504,35 +608,32 @@ public sealed partial class Dashboard : Window
                 if (Application.Current is { } app) app.RequestedThemeVariant = variant;
                 SyncThemeButtons();
             });
-            b.Padding = new Thickness(10, 5);
+            b.Height = 28;
+            b.Padding = new Thickness(12, 0);
             themeButtons.Add((b, variant));
             return b;
         }
-        var themeRow = Row(4, ThemeBtn("跟隨系統", ThemeVariant.Default), ThemeBtn("淺色", ThemeVariant.Light), ThemeBtn("深色", ThemeVariant.Dark));
+        var themeRow = Row(6, ThemeBtn("跟隨系統", ThemeVariant.Default), ThemeBtn("淺色", ThemeVariant.Light), ThemeBtn("深色", ThemeVariant.Dark));
         SyncThemeButtons();
-        Add(SettingRow.Custom(Icons.Sun, "外觀主題", "切換淺色、深色或跟隨系統外觀", themeRow, tone: "TileGray"));
-        var title = WithMargin(Label("一般", Scale.Title3, FontWeight.SemiBold), new Thickness(Scale.Medium, 0, 0, Scale.Tight));
+        Add(SettingRow.Custom(Icons.Sun, "外觀主題", "切換淺色、深色或跟隨系統外觀", themeRow, tone: "TileBlue"));
+        var title = WithMargin(Label("一般偏好", Scale.Title3, FontWeight.SemiBold), new Thickness(Scale.Medium, 0, 0, Scale.Snug));
         settingsList = SettingRow.List(rows.ToArray());
-        // Rows keep their natural height (grouped-list rows do not stretch); the tool tiles sit on the card's floor.
-        return settingsBorder = Card(Rows("Auto,Auto", title, settingsList), new Thickness(Scale.Tight, Scale.Medium, Scale.Tight, Scale.Tight));
+        return settingsBorder = Card(Rows("Auto,Auto", title, settingsList), new Thickness(Scale.Small, Scale.Medium, Scale.Small, Scale.Small));
     }
-
-
 
     Control Footer()
     {
-        // Exiting is deliberate and restores settings first; it lives in the tray icon's menu, not on the dashboard.
         var background = Label("關閉視窗後縮至托盤，連線繼續運作 · 要退出請用托盤圖示選單的「退出程序」", Scale.Secondary, key: "Subtle");
         background.VerticalAlignment = VerticalAlignment.Center; background.TextWrapping = TextWrapping.Wrap; background.TextTrimming = TextTrimming.None;
         background.HorizontalAlignment = HorizontalAlignment.Right; background.TextAlignment = TextAlignment.Right;
 
-        background.MaxWidth = 440;
+        background.MaxWidth = 460;
         var grid = Columns("*,Auto", noticeBar, background);
         noticeBar.HorizontalAlignment = HorizontalAlignment.Left;
         noticeBar.Margin = new Thickness(0, 0, Scale.Regular, 0);
         automaticIsolationStatus.TextWrapping = programExitStatus.TextWrapping = TextWrapping.Wrap;
         automaticIsolationStatus.IsVisible = programExitStatus.IsVisible = false;
-        return Column(6, automaticIsolationStatus, programExitStatus, grid);
+        return Column(4, automaticIsolationStatus, programExitStatus, grid);
     }
 
     void RequestProgramExit()
@@ -547,18 +648,15 @@ public sealed partial class Dashboard : Window
         bodyScroll.IsEnabled = false;
         programExitStatus.Text = "正在要求停止連線，核對恢復完成後才會退出…";
         programExitStatus.IsVisible = true;
-        // Restoration is core work and continues unchanged; the user only needs the window gone.
-        // Send first so the request never waits on the window teardown.
         SendProgramExitRequest("exit-program");
         HideForProgramExit();
     }
 
-    // Hidden, not closed: the same window returns with its failure text if the restore does not complete.
     bool exitHidden;
     void HideForProgramExit()
     {
         exitHidden = true;
-        if (!preview) Hide(); // The preview harness keeps its window for screenshots.
+        if (!preview) Hide();
     }
     void ShowAfterProgramExitProblem()
     {
@@ -578,7 +676,6 @@ public sealed partial class Dashboard : Window
         CancelProgramExitConfirmation();
         var generation = programExitConfirmationGeneration;
         var id = programExitID;
-        // This bounds acknowledgement waiting, never the native restore work.
         programExitConfirmationTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         programExitConfirmationTimer.Tick += (_, _) => ExpireProgramExitConfirmation(id, generation);
         programExitConfirmationTimer.Start();
@@ -596,7 +693,6 @@ public sealed partial class Dashboard : Window
         ShowAfterProgramExitProblem();
     }
 
-    // The switch shows the saved choice; the line below shows what was read back.
     void UpdateNetworkOnly(JsonElement n, bool stopping)
     {
         string NS(string k) => n.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
@@ -641,7 +737,7 @@ public sealed partial class Dashboard : Window
         if (!d.TryGetProperty("program_exit", out var exit) || exit.ValueKind != JsonValueKind.Object) return;
         string E(string k) => exit.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
         var phaseExit = E("phase");
-        if (phaseExit == "idle" || programExitAwaiting && E("request_id") != programExitID) return; // Queued status cannot complete another request.
+        if (phaseExit == "idle" || programExitAwaiting && E("request_id") != programExitID) return;
         if (!programExitCommitSent) CancelProgramExitConfirmation();
         programExitPhase = phaseExit;
         programExitStatus.IsVisible = true;
@@ -660,36 +756,46 @@ public sealed partial class Dashboard : Window
 
     static TextBlock WithWrap(TextBlock t, double width) { t.TextWrapping = TextWrapping.Wrap; t.MaxWidth = width; return t; }
 
-    // ---------- diagnostics window ----------
+    // ---------- settings & diagnostics page ----------
 
     void OpenDetails()
     {
         if (detailWindow != null) { detailWindow.Activate(); return; }
-        var copy = Action("複製全部", () => Copy(detailText, "診斷內容"), Icons.Copy);
-        var diagnostics = Card(detailRows, new Thickness(4));
+        var copy = Action("複製診斷紀錄", () => Copy(detailText, "診斷內容"), Icons.Copy);
+        var diagnostics = SubCard(detailRows, new Thickness(12, 8));
         var debugDetails = new Expander { Header = "詳細診斷 / 調試資訊", IsExpanded = false, HorizontalAlignment = HorizontalAlignment.Stretch, Content = diagnostics };
-        // Settings page: the general switches first, then the connection diagnostics that used to be their own tab.
-        var diagnosticsTitle = WithMargin(Label("連線診斷", Scale.Title3, FontWeight.SemiBold), new Thickness(Scale.Tight, Scale.Small, 0, 0));
-        // What scale the window really renders at, next to what Windows reports for this screen, so a display-scaling
-        // problem can be read off the page instead of guessed.
+        var debugCard = Card(Column(8,
+            Columns("*,Auto", Column(2, Label("底層診斷與事件流", Scale.Title3, FontWeight.SemiBold), Hint("即時紀錄 USB 協商、IPv4 驗證與服務狀態，供排錯使用。")), copy),
+            debugDetails), new Thickness(Scale.Inset));
+
         var scaleNote = Label("", Scale.Callout, key: "Muted");
         void ShowScale()
         {
             var screen = Screens.ScreenFromWindow(this)?.Scaling ?? 0;
             scaleNote.Text = $"介面縮放：{RenderScaling * 100:0}%　·　此螢幕的 Windows 顯示縮放：{(screen > 0 ? (screen * 100).ToString("0") + "%" : "未知")}";
-            // macOS reports screens in points, so only Windows can disagree meaningfully.
             scaleNote.Res(TextBlock.ForegroundProperty, OperatingSystem.IsWindows() && screen > 0 && Math.Abs(screen - RenderScaling) > .01 ? "Warn" : "Muted");
         }
-        ShowScale(); ScalingChanged += (_, _) => ShowScale();
-        var content = Column(Scale.Gutter, settingsCard, WithMargin(scaleNote, new Thickness(Scale.Tight, 0, 0, 0)), diagnosticsTitle, InternetSection(), debugDetails, Gap(4));
+        EventHandler onScaling = (_, _) => ShowScale();
+        ShowScale(); ScalingChanged += onScaling;
+
+        var content = Column(Scale.Gutter,
+            AppWindow.Header("偏好設定與網路診斷", "管理啟動行為、iPad 信任隔離、介面主題及 Mac 網路共享。"),
+            settingsCard,
+            WithMargin(scaleNote, new Thickness(Scale.Small, 0, 0, Scale.Tight)),
+            InternetSection(),
+            debugCard,
+            Gap(12));
+        content.MaxWidth = 880;
+        content.HorizontalAlignment = HorizontalAlignment.Stretch;
 #if USBLINK_LOCAL_DIAGNOSTICS
-        content.Children.Insert(3, LocalDiagnosticsSection());
+        content.Children.Insert(4, LocalDiagnosticsSection());
 #endif
         var scroll = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
-        detailWindow = NewPage("details", "設定", 520, 420);
-        detailWindow.Content = AppWindow.Page(AppWindow.Hero("OrbDetails", "設定", "開機啟動、網路連線與連線診斷 · 診斷每秒更新", copy), scroll);
+        detailWindow = NewPage("details", "設定", 520, 420, keepAlive: true);
+        detailWindow.Content = AppWindow.Page(null, scroll);
         detailWindow.Closed += (_, _) =>
         {
+            ScalingChanged -= onScaling;
             scroll.Content = null; diagnostics.Child = null;
 #if USBLINK_LOCAL_DIAGNOSTICS
             localDiagnosticsRefresh = null;
@@ -719,14 +825,13 @@ public sealed partial class Dashboard : Window
                 if (line != "" || lines.Count > 0) lines.Add(line);
             }
         }
-        // Keep unchanged rows and their layout when only counters change.
         for (var index = 0; index < lines.Count; index++)
         {
             var line = lines[index];
             if (index < detailRows.Children.Count && detailRows.Children[index].Tag is DiagnosticLineView previous && previous.Update(line)) continue;
-            var current = new DiagnosticLineView(line);
-            if (index < detailRows.Children.Count) detailRows.Children[index] = current.View;
-            else detailRows.Children.Add(current.View);
+            var currentLine = new DiagnosticLineView(line);
+            if (index < detailRows.Children.Count) detailRows.Children[index] = currentLine.View;
+            else detailRows.Children.Add(currentLine.View);
         }
         while (detailRows.Children.Count > lines.Count) detailRows.Children.RemoveAt(detailRows.Children.Count - 1);
     }
@@ -745,7 +850,11 @@ public sealed partial class Dashboard : Window
     void ApplyConnectionSummary(int connected, int connecting = 0, bool error = false)
     {
         var color = connected > 0 ? "Ok" : connecting > 0 ? "Warn" : error ? "Error" : "Idle";
-        chip.Set(color, connected > 0 ? $"已連線 · {connected} 台裝置" : connecting > 0 ? $"正在連線 · {connecting} 台裝置" : error ? "連線異常" : "等候裝置");
+        var summary = connected > 0 ? $"已連線 · {connected} 台裝置" : connecting > 0 ? $"正在連線 · {connecting} 台裝置" : error ? "連線異常" : "等候裝置";
+        chip.Set(color, summary);
+        headerDot.Res(Border.BackgroundProperty, color);
+        headerPeerCount.Text = connected > 0 ? $"{connected} 台在線" : connecting > 0 ? "連線中" : error ? "異常" : "待命";
+        headerPeerCount.Res(TextBlock.ForegroundProperty, color == "Idle" ? "Muted" : color);
     }
 
     void SeedPreview()
@@ -758,6 +867,10 @@ public sealed partial class Dashboard : Window
         """);
         Update(json.RootElement);
         macStatus.SeedTraffic(128, 3); ipadStatus.SeedTraffic(64, 1.6);
+        sshInstalled = true; sshRunning = false; SyncSSHQuick();
+        ReceiveVPN(false, "ss", "8889", [], true, hasPassword: false);
+        using var sampleUsb = JsonDocument.Parse("""[{"name":"Mac · USB Link 連線介面（範例）","display_kind":"link","types":["composite","network"]},{"name":"Portable SSD（範例）","types":["storage"],"usb":{"speed":"10 Gbps"}} ]""");
+        RenderOverviewUSBDevices(sampleUsb.RootElement.EnumerateArray().ToArray());
         SetNotice("介面預覽數據，不代表實測速率。");
     }
 
@@ -766,9 +879,9 @@ public sealed partial class Dashboard : Window
         shareToggle.IsChecked = shareEnabled;
         shareToggle.IsEnabled = shareReady || shareEnabled;
         shareStatus.Text = shareEnabled ? (shareReady ? "已開啟 · USB 對端可存取" : "已開啟 · 等候 USB 連線") : (shareReady ? "已就緒，尚未開啟" : "請先連接 USB 裝置");
-        if(nativeSMB){shareToggle.IsEnabled=true;shareStatus.Text=shareProblem!=""?"Windows SMB · 需要處理":!shareReady?"Windows SMB · 服務未就緒":shareEnabled?"Windows SMB · 持續共享":"Windows SMB · 共享已關閉";}
-        ToolTip.SetTip(shareStatus,shareProblem!=""?shareProblem:shareStatus.Text);
-        shareStatus.Res(TextBlock.ForegroundProperty, shareProblem!=""?"Warn":shareEnabled && shareReady ? "Ok" : "Muted");
+        if (nativeSMB) { shareToggle.IsEnabled = true; shareStatus.Text = shareProblem != "" ? "Windows SMB · 需要處理" : !shareReady ? "Windows SMB · 服務未就緒" : shareEnabled ? "Windows SMB · 持續共享" : "Windows SMB · 共享已關閉"; }
+        ToolTip.SetTip(shareStatus, shareProblem != "" ? shareProblem : shareStatus.Text);
+        shareStatus.Res(TextBlock.ForegroundProperty, shareProblem != "" ? "Warn" : shareEnabled && shareReady ? "Ok" : "Muted");
         smbQuickToggle.IsChecked = shareEnabled;
         smbQuickToggle.IsEnabled = shareToggle.IsEnabled;
         smbQuickStatus.Text = shareStatus.Text;
@@ -799,7 +912,7 @@ public sealed partial class Dashboard : Window
         }
         if (S("event") == "backend-unavailable") { if (!programExitCommitSent) ShowAfterProgramExitProblem(); MarkBackendUnavailable(S("code")); return; }
         if (S("event") == "shutdown") { (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown(); return; }
-        if (S("event") == "show") { Show(); WindowState = WindowState.Normal; WindowFit.Refit(this); Activate(); return; }
+        if (S("event") == "show") { ShowFromTray(S("request_id")); return; }
 #if USBLINK_LOCAL_DIAGNOSTICS
         if (S("event") == "local-control-result") { UpdateLocalControlResult(d); return; }
 #endif
@@ -823,30 +936,30 @@ public sealed partial class Dashboard : Window
         if (S("event") == "update-notice") { ShowUpdateNotice(d); return; }
         if (S("event") == "smb-account") { UpdateSMBAccount(d); return; }
         if (S("event") == "share-folders") { UpdateShareFolders(d); return; }
+        if (S("event") is "vpn" or "vpn-state") { UpdateVPN(d); return; }
+        if (S("event") == "vpn-permission-request") { ShowVPNRequest(d); return; }
         if (S("event") == "gateway-request") { ShowGatewayRequest(d); return; }
         if (S("event") == "gateway") { UpdateGateway(d); return; }
+        if (S("event") == "ssh-connection-request") { ShowSSHRequest(d); return; }
         if (S("event") == "openssh") { UpdateOpenSSH(d); return; }
         if (S("event") == "security") { UpdateSecurity(d); return; }
         if (d.TryGetProperty("network_only", out var networkOnlyState) && networkOnlyState.ValueKind == JsonValueKind.Object) UpdateNetworkOnly(networkOnlyState, B("stopping"));
         UpdateProgramLifecycle(d);
-        // The custom caption remains usable while the core finishes stopping.
         bodyScroll.IsEnabled = !B("stopping") && programExitPhase == "idle" && !programExitAwaiting;
         footerControl.IsEnabled = !B("stopping") || programExitPhase != "idle";
 
         if (S("windows_ipv4") != "") { WindowsHostIp = S("windows_ipv4"); ShareUrl = S("share_url") != "" ? S("share_url") : "smb://" + WindowsHostIp; addressValue.Text = WindowsHostIp; shareUrlValue.Text = ShareUrl; }
         var devices = DeviceStatusSnapshot.Parse(d);
-        macStatus.Update(devices.Mac); ipadStatus.Update(devices.IPad); UpdateHeroDevices(devices);
+        macStatus.Update(devices.Mac); ipadStatus.Update(devices.IPad); UpdateHeroDevices(devices); UpdateGatewayDevices(devices);
         UpdateThroughputSummary();
         ApplyConnectionSummary(devices.ConnectedCount, devices.ConnectingCount, devices.HasError);
         Dispatcher.UIThread.Post(RefitIfOverflow, DispatcherPriority.Loaded);
 
         SetNotice(S("notice"));
         var detail = S("detail");
-        if(S("share_problem")!="")detail += "\r\nWindows SMB：" + S("share_problem");
+        if (S("share_problem") != "") detail += "\r\nWindows SMB：" + S("share_problem");
         if (detail != detailText) { detailText = detail; if (detailWindow != null) RenderDetails(); }
 
-        // Queued status from before the click must not roll back the visual choice.
-        // Only the matching completed request returns to verified backend state.
         bool startupRejected = startupPendingID != "" && S("startup_rejected_id") == startupPendingID;
         if (startupRejected || (startupPendingID != "" && S("startup_request_id") == startupPendingID && !B("startup_busy")))
             startupPendingID = "";
@@ -855,7 +968,7 @@ public sealed partial class Dashboard : Window
         startup.IsEnabled = startupPendingID == "" && !B("startup_busy") && !B("stopping");
         if (startupPendingID != "") SetNotice("正在儲存並核對開機啟動設定…");
         else if (startupRejected) SetNotice("上一項開機設定仍在處理，這次操作未執行；請稍候再試。");
-        shareReady = B("share_ready"); shareEnabled = B("share_enabled"); nativeSMB=B("native_smb"); nativeAccount=S("native_account"); shareProblem=S("share_problem");
+        shareReady = B("share_ready"); shareEnabled = B("share_enabled"); nativeSMB = B("native_smb"); nativeAccount = S("native_account"); shareProblem = S("share_problem");
         UpdateShare();
     }
 }

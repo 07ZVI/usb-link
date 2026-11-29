@@ -13,6 +13,13 @@ import (
 )
 
 func dialog(s string, f uintptr) uintptr {
+	if coreProcessMode && f&0xf == 1 {
+		confirmed, _ := ipadncm.NativePanel("USB Link", s, "確定", nil)
+		if confirmed {
+			return 1
+		}
+		return 2
+	}
 	if coreProcessMode && f&0xf == 4 {
 		yes, _ := ipadncm.NativePanel("USB Link", s, "同意並繼續", nil)
 		if yes {

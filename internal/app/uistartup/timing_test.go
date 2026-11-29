@@ -56,10 +56,10 @@ func TestRendererMarkersCannotBecomeActionsOrReadiness(t *testing.T) {
 	}
 }
 
-func TestLoginSubphasesRemainDisplayOnly(t *testing.T) {
-	for _, stage := range []string{"login-self-source-pinned", "login-service-start-verified"} {
+func TestCoreTimingStagesRemainDisplayOnly(t *testing.T) {
+	for _, stage := range []string{"login-self-source-pinned", "login-service-start-verified", "window-shown"} {
 		if !Valid(Timing{strings.Repeat("e", 32), stage, 100}) || RendererStage(stage) {
-			t.Fatal("login timing confused with renderer marker", stage)
+			t.Fatal("core timing confused with renderer marker", stage)
 		}
 	}
 }

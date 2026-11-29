@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"suhang/usbnet/internal/transport/usbaddress"
+	"suhang/usbnet/internal/transport/wintun"
 	"unicode/utf16"
 )
 
@@ -61,7 +62,7 @@ func validateNativeHostNodeIdentity(n nativeHostNode) error {
 	return validateNativeWintunNodeIdentityForGUID(n, usbaddress.HostGUID)
 }
 func validateNativeWintunNodeIdentityForGUID(n nativeHostNode, expectedGUID string) error {
-	if !strings.EqualFold(expectedGUID, usbaddress.HostGUID) && !strings.EqualFold(expectedGUID, "{A4611646-E050-4D25-B83E-633A5598F302}") {
+	if !strings.EqualFold(expectedGUID, usbaddress.HostGUID) && !strings.EqualFold(expectedGUID, "{A4611646-E050-4D25-B83E-633A5598F302}") && !strings.EqualFold(expectedGUID, wintun.VPNGUID) {
 		return fmt.Errorf("USB_HOST_NATIVE_EXPECTED_GUID_INVALID")
 	}
 	if n.Instance == "" || len(n.Instance) > 1024 || strings.ContainsAny(n.Instance, "*?\x00") || !strings.EqualFold(n.Instance, n.CMInstance) || n.DevInst == 0 {

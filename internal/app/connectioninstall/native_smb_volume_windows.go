@@ -31,6 +31,9 @@ func MigrateNativeSMBVolumes() error {
 }
 
 func migrateNativeSMBVolumes(cat *fileshare.Catalog, c *nativeSMBConfiguration) error {
+	if c.DisablePending {
+		return fmt.Errorf("NATIVE_SMB_DISABLE_PENDING")
+	}
 	dir, err := SecurityDirectory()
 	if err != nil {
 		return err

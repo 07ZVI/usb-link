@@ -2,9 +2,35 @@ package ipadncm
 
 import (
 	"strings"
+	"suhang/usbnet/internal/security/securitypolicy"
 	"testing"
 	"time"
 )
+
+func TestOnlyInitialUSBNativeInventoryReadBeforeConsentCanRetry(t *testing.T) {
+	unavailable := securitypolicy.USBInventoryUnavailable
+	readFailure := securitypolicy.DeviceVerdict{Code: unavailable, Detail: "PNP_PARENT_UNAVAILABLE: CR_0X0000000D"}
+	for _, tt := range []struct {
+		name, status string
+		verdict      securitypolicy.DeviceVerdict
+		prompt       bool
+		initial      bool
+		want         bool
+	}{
+		{"arrival read failure", unavailable, readFailure, false, true, true},
+		{"consent had been shown", unavailable, readFailure, true, true, false},
+		{"active session or driver preparation already ran", unavailable, readFailure, false, false, false},
+		{"declined consent", "USB_DECLINED_CANCELLED_OR_CHANGED", readFailure, false, true, false},
+		{"malformed inventory", unavailable, securitypolicy.DeviceVerdict{Code: unavailable, Detail: "PNP_NODE_ID_DUPLICATE"}, false, true, false},
+		{"unexpected input interface", "USB_UNEXPECTED_HID_INTERFACE", securitypolicy.DeviceVerdict{Code: "USB_UNEXPECTED_HID_INTERFACE"}, false, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := admissionInventoryRetryable(tt.status, tt.verdict, tt.prompt, tt.initial); got != tt.want {
+				t.Fatalf("retry=%t, want %t", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestAutomaticRetryRecoversTransientSameAttachmentButIsBounded(t *testing.T) {
 	var b autoRetryBudget

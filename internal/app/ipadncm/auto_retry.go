@@ -2,8 +2,24 @@ package ipadncm
 
 import (
 	"strings"
+	"suhang/usbnet/internal/security/securitypolicy"
 	"time"
 )
+
+func admissionInventoryRetryable(status string, verdict securitypolicy.DeviceVerdict, promptShown, initialAdmission bool) bool {
+	if !initialAdmission || promptShown || verdict.Admit || status != securitypolicy.USBInventoryUnavailable || verdict.Code != status {
+		return false
+	}
+	// A failed native read may settle during initial enumeration. Malformed
+	// inventory or an explicit device verdict retains the existing pause.
+	switch stage, _, _ := strings.Cut(verdict.Detail, ":"); stage {
+	case "PNP_INVENTORY_UNAVAILABLE", "PNP_ENUMERATION_FAILED", "PNP_ID_UNAVAILABLE",
+		"PNP_PARENT_ID_UNAVAILABLE", "PNP_PARENT_UNAVAILABLE", "PNP_SERVICE_UNAVAILABLE", "PNP_CLASSES_UNAVAILABLE":
+		return true
+	default:
+		return false
+	}
+}
 
 // A bounded recovery budget belongs to one continuously attached device. Device
 // notifications alone must never reset it: our own mode changes generate them.

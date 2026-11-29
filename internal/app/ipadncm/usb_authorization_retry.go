@@ -113,10 +113,11 @@ func modeStatusFromConsentCallback(status string) bool {
 // Last outcome of ConnectionAuthorization.Allow, kept for retry classification
 // and for the exported diagnostics.
 type authorizationOutcome struct {
-	Status      string   `json:"consent_status"`
-	Transient   bool     `json:"retryable_readiness_failure"`
-	Interactive bool     `json:"consent_prompt_shown"`
-	Details     []string `json:"read_error_codes,omitempty"`
+	Status      string                    `json:"consent_status"`
+	Transient   bool                      `json:"retryable_readiness_failure"`
+	Interactive bool                      `json:"consent_prompt_shown"`
+	Details     []string                  `json:"read_error_codes,omitempty"`
+	Readback    *usbAuthorizationReadback `json:"usb_preflight_readback,omitempty"`
 }
 
 var lastAuthorization struct {

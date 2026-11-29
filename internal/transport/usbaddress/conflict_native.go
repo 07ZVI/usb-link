@@ -6,11 +6,21 @@ import (
 )
 
 type subnetRoute struct {
-	Index   uint32
-	LUID    uint64
-	Prefix  netip.Prefix
-	NextHop netip.Addr
+	Index    uint32
+	LUID     uint64
+	Prefix   netip.Prefix
+	NextHop  netip.Addr
+	Metric   uint32
+	Protocol uint32
+	OwnedVPN bool
 }
+
+var vpnLowerDefaultPrefix = netip.MustParsePrefix(vpnLowerDefault)
+
+func (r subnetRoute) isVPNLowerDefault() bool {
+	return r.Prefix == vpnLowerDefaultPrefix && r.NextHop.IsUnspecified() && r.Metric == 0 && r.Protocol == 3 // MIB_IPPROTO_NETMGMT
+}
+
 type subnetAddress struct {
 	Index  uint32
 	LUID   uint64
@@ -32,6 +42,10 @@ func verifyUSBSubnetRows(proofs []InterfaceProof, routes []subnetRoute, addresse
 			return fmt.Errorf("invalid native IPv4 route")
 		}
 		if r.Prefix.Bits() == 0 {
+			continue
+		}
+		// The USB peers get more-specific /32 routes on their own interfaces.
+		if r.OwnedVPN && r.isVPNLowerDefault() {
 			continue
 		}
 		if !network.Contains(r.Prefix.Addr()) && !r.Prefix.Contains(network.Addr()) {

@@ -171,8 +171,32 @@ func ExtractOne(ctx context.Context, path, driverDir string, n int, parent strin
 	if n != 0 && n != 1 {
 		return fmt.Errorf("first-group-only package generation")
 	}
+	// Zadig reads zadig.ini beside the executable. Keep each invocation and
+	// its extraction settings together inside this protected attempt directory.
+	toolDir := filepath.Join(driverDir, "tool")
+	if err := os.Mkdir(toolDir, 0700); err != nil {
+		return err
+	}
+	program, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	path = filepath.Join(toolDir, "zadig.exe")
+	if err = os.WriteFile(path, program, 0600); err != nil {
+		return err
+	}
+	ini, err := ZadigConfig(driverDir)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(toolDir, "zadig.ini"), []byte(ini), 0600); err != nil {
+		return err
+	}
+	if err = VerifySignature(path, l); err != nil {
+		return err
+	}
 	cmd := exec.Command(path)
-	cmd.Dir = filepath.Dir(path)
+	cmd.Dir = toolDir
 	if e := cmd.Start(); e != nil {
 		return e
 	}

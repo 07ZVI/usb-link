@@ -24,6 +24,7 @@ type Server struct {
 	Status         func() any
 	Diagnostics    func() any
 	RecoveryTest   func() error
+	VPNTest        http.Handler
 	Resilient      func() bool
 	Cancel         func(string) error
 	Performance    http.Handler
@@ -118,6 +119,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(map[string]any{"status": "recovery_test_requested", "maximum_recovery_seconds": 45})
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/v1/vpn-test" && s.VPNTest != nil {
+		if r.URL.RawQuery != "" {
+			http.Error(w, "invalid vpn test request", 400)
+			return
+		}
+		s.mu.Lock()
+		if s.staging || s.applying || s.cancelling || s.controlling || s.job != "" {
+			s.mu.Unlock()
+			http.Error(w, "update pending", 409)
+			return
+		}
+		if !protected {
+			defer s.mu.Unlock()
+			s.VPNTest.ServeHTTP(w, r)
+			return
+		}
+		s.controlling = true
+		s.mu.Unlock()
+		s.VPNTest.ServeHTTP(w, r)
+		s.mu.Lock()
+		s.controlling = false
+		s.mu.Unlock()
 		return
 	}
 	if r.Method == "POST" && r.URL.Path == "/v1/prepare" {

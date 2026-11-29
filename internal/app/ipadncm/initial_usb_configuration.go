@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+const initialConfigurationPending = "INITIAL_CONFIGURATION_CACHE_PENDING"
+
 // This private identity scopes a wait, never a USB permission.
 type initialUSBConfigurationTarget struct {
 	root, hub, serial, product string
@@ -48,7 +50,7 @@ func awaitInitialUSBConfiguration(ctx context.Context, notices <-chan struct{}, 
 			}
 			return "INITIAL_CONFIGURATION_VERIFIED_NOT_AUTHORIZED"
 		}
-		if state != "INITIAL_CONFIGURATION_ZERO" {
+		if state != initialConfigurationPending {
 			return state
 		}
 		timer := time.NewTimer(fallback)

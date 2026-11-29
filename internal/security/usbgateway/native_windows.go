@@ -139,7 +139,11 @@ func transaction(h uintptr, f func() error) error {
 	return nil
 }
 func addSublayer(h uintptr, key windows.GUID) error {
-	s := sublayer{Key: key, Display: display{windows.StringToUTF16Ptr("USB Link · USB Gateway"), windows.StringToUTF16Ptr("USB Link owns this USB-scoped policy")}, Weight: 0xffff}
+	return addSublayerWithFlags(h, key, 0)
+}
+
+func addSublayerWithFlags(h uintptr, key windows.GUID, flags uint32) error {
+	s := sublayer{Key: key, Display: display{windows.StringToUTF16Ptr("USB Link · USB Gateway"), windows.StringToUTF16Ptr("USB Link owns this USB-scoped policy")}, Weight: 0xffff, Flags: flags}
 	e := call("FwpmSubLayerAdd0", h, uintptr(unsafe.Pointer(&s)), 0)
 	runtime.KeepAlive(s)
 	return e
@@ -178,12 +182,84 @@ func filterOperation(h uintptr, key, sub windows.GUID, spec Specification, verif
 	var pins runtime.Pinner
 	defer pins.Unpin()
 	pins.Pin(&luid)
-	conditions := []condition{{Key: guid(spec.InterfaceField), Value: value{Type: 4, Data: uintptr(unsafe.Pointer(&luid))}}}
+	conditions := make([]condition, 0, 5)
+	if (spec.appNetwork.kind == "" && !spec.sshLock.active && spec.vpn.weight == 0) || spec.InterfaceField != "" {
+		conditions = append(conditions, condition{Key: guid(spec.InterfaceField), Value: value{Type: 4, Data: uintptr(unsafe.Pointer(&luid))}})
+	}
 	type v4Mask struct{ Address, Mask uint32 }
 	localMask := v4Mask{0x0a060901, 0xffffffff}
 	pins.Pin(&localMask)
 	remoteMask := v4Mask{0x0a060900, 0xffffff00}
 	pins.Pin(&remoteMask)
+	type v6Mask struct {
+		Address [16]byte
+		Prefix  uint8
+	}
+	remote6 := v6Mask{}
+	pins.Pin(&remote6)
+	if v := spec.vpn; v.weight != 0 {
+		if v.sourceUSB {
+			conditions = append(conditions, condition{Key: guid("{d9ee00de-c1ef-4617-bfe3-ffd8f5a08957}"), Value: value{Type: 256, Data: uintptr(unsafe.Pointer(&localMask))}})
+		}
+		if v.attachment && spec.Layer == applicationLayers[0] && spec.InterfaceField == arrivalInterface {
+			conditions = append(conditions, condition{Key: guid("{632ce23b-5167-435c-86d7-e903684aa80c}"), Match: 6, Value: value{Type: 3, Data: 4}})
+		}
+		if v.prefix.IsValid() {
+			addr := v.prefix.Addr()
+			address := value{Type: 257, Data: uintptr(unsafe.Pointer(&remote6))}
+			if addr.Is4() {
+				a := addr.As4()
+				remoteMask = v4Mask{binary.BigEndian.Uint32(a[:]), ^uint32(0) << uint(32-v.prefix.Bits())}
+				address = value{Type: 256, Data: uintptr(unsafe.Pointer(&remoteMask))}
+			} else {
+				remote6 = v6Mask{addr.As16(), uint8(v.prefix.Bits())}
+			}
+			conditions = append(conditions, condition{Key: guid("{b235ae9a-1d64-49b8-a44c-5ff3d9095045}"), Value: address})
+		}
+		if v.port != 0 {
+			conditions = append(conditions,
+				condition{Key: guid("{3971ef2b-623e-4f9a-8cb1-6e79b806b9a7}"), Value: value{Type: 1, Data: uintptr(v.protocol)}},
+				condition{Key: guid("{c35a604d-d22b-4e1a-91b4-68f674ee674b}"), Value: value{Type: 2, Data: uintptr(v.port)}},
+			)
+		}
+	}
+	if spec.appNetwork.port != 0 {
+		remoteMask = v4Mask{0x0a060902, 0xffffffff}
+		conditions = append(conditions,
+			condition{Key: guid("{b235ae9a-1d64-49b8-a44c-5ff3d9095045}"), Value: value{Type: 256, Data: uintptr(unsafe.Pointer(&remoteMask))}},
+			condition{Key: guid("{3971ef2b-623e-4f9a-8cb1-6e79b806b9a7}"), Value: value{Type: 1, Data: 6}},
+			condition{Key: guid("{c35a604d-d22b-4e1a-91b4-68f674ee674b}"), Value: value{Type: 2, Data: uintptr(spec.appNetwork.port)}},
+		)
+		if spec.Permit {
+			conditions = append(conditions, condition{Key: guid("{d9ee00de-c1ef-4617-bfe3-ffd8f5a08957}"), Value: value{Type: 256, Data: uintptr(unsafe.Pointer(&localMask))}})
+			if spec.InterfaceField == arrivalInterface {
+				// FWP_MATCH_FLAGS_ALL_SET / FWP_CONDITION_FLAG_IS_REAUTHORIZE.
+				conditions = append(conditions, condition{Key: guid("{632ce23b-5167-435c-86d7-e903684aa80c}"), Match: 6, Value: value{Type: 3, Data: 4}})
+			}
+		}
+	}
+	arrival := spec.sshLock.arrival
+	pins.Pin(&arrival)
+	if spec.sshLock.active {
+		conditions = append(conditions,
+			condition{Key: guid("{3971ef2b-623e-4f9a-8cb1-6e79b806b9a7}"), Value: value{Type: 1, Data: 6}},
+			condition{Key: guid("{0c1ba1af-5765-453f-af22-a8f791ac775b}"), Value: value{Type: 2, Data: 22}},
+		)
+		if spec.Permit {
+			remoteMask = v4Mask{0x0a060902, 0xffffffff}
+			if arrival != 0 {
+				conditions = append(conditions, condition{Key: guid(arrivalInterface), Value: value{Type: 4, Data: uintptr(unsafe.Pointer(&arrival))}})
+			}
+			conditions = append(conditions,
+				condition{Key: guid("{d9ee00de-c1ef-4617-bfe3-ffd8f5a08957}"), Value: value{Type: 256, Data: uintptr(unsafe.Pointer(&localMask))}},
+				condition{Key: guid("{b235ae9a-1d64-49b8-a44c-5ff3d9095045}"), Value: value{Type: 256, Data: uintptr(unsafe.Pointer(&remoteMask))}},
+			)
+			if spec.sshLock.reauth {
+				// FWP_MATCH_FLAGS_ALL_SET / FWP_CONDITION_FLAG_IS_REAUTHORIZE.
+				conditions = append(conditions, condition{Key: guid("{632ce23b-5167-435c-86d7-e903684aa80c}"), Match: 6, Value: value{Type: 3, Data: 4}})
+			}
+		}
+	}
 	if spec.NetworkOnlyBlock {
 		if e := validateNetworkOnlySpec(spec); e != nil {
 			return 0, e
@@ -288,7 +364,31 @@ func filterOperation(h uintptr, key, sub windows.GUID, spec Specification, verif
 	if spec.NetworkOnlyBlock {
 		weight = 1000
 	}
-	f := filter{Key: key, Display: display{windows.StringToUTF16Ptr("USB Link Gateway"), windows.StringToUTF16Ptr("USB Link owns this USB-scoped policy")}, Layer: layer, Sublayer: sub, Weight: value{Type: 4, Data: uintptr(unsafe.Pointer(&weight))}, Count: uint32(len(conditions)), Conditions: &conditions[0], Action: action{Type: act}}
+	if spec.appNetwork.kind != "" {
+		var e error
+		weight, e = appNetworkWeight(spec)
+		if e != nil {
+			return 0, e
+		}
+	}
+	var flags uint32
+	if spec.vpn.weight != 0 {
+		weight = spec.vpn.weight
+		if !spec.vpn.attachment {
+			flags = 1 // persistent until the route and WFP journal is recovered
+		}
+	}
+	if spec.sshLock.active {
+		var err error
+		weight, err = sshLockWeight(spec)
+		if err != nil {
+			return 0, err
+		}
+		if !spec.Permit {
+			flags = 1 // FWPM_FILTER_FLAG_PERSISTENT
+		}
+	}
+	f := filter{Key: key, Flags: flags, Display: display{windows.StringToUTF16Ptr("USB Link Gateway"), windows.StringToUTF16Ptr("USB Link owns this USB-scoped policy")}, Layer: layer, Sublayer: sub, Weight: value{Type: 4, Data: uintptr(unsafe.Pointer(&weight))}, Count: uint32(len(conditions)), Conditions: unsafe.SliceData(conditions), Action: action{Type: act}}
 	if !verify {
 		var id uint64
 		e := call("FwpmFilterAdd0", h, uintptr(unsafe.Pointer(&f)), 0, uintptr(unsafe.Pointer(&id)))
@@ -321,17 +421,32 @@ func filterOperation(h uintptr, key, sub windows.GUID, spec Specification, verif
 	if actual.Layer != layer {
 		return 0, fmt.Errorf("GATEWAY_FILTER_READBACK_FAILED field=layer actual=%s expected=%s", actual.Layer.String(), layer.String())
 	}
-	if spec.NetworkOnlyBlock && (actual.Weight.Type != 4 || actual.Weight.Data == 0 || *(*uint64)(valuePointer(&actual.Weight)) != weight) {
-		return 0, fmt.Errorf("GATEWAY_NETWORK_ONLY_WEIGHT_READBACK_FAILED")
+	if (spec.NetworkOnlyBlock || spec.appNetwork.kind != "" || spec.sshLock.active || spec.vpn.weight != 0) && (actual.Weight.Type != 4 || actual.Weight.Data == 0 || *(*uint64)(valuePointer(&actual.Weight)) != weight) {
+		if spec.NetworkOnlyBlock {
+			return 0, fmt.Errorf("GATEWAY_NETWORK_ONLY_WEIGHT_READBACK_FAILED")
+		}
+		if spec.sshLock.active {
+			return 0, fmt.Errorf("SSH_LOCK_WEIGHT_READBACK_FAILED")
+		}
+		return 0, fmt.Errorf("APP_NETWORK_WEIGHT_READBACK_FAILED")
 	}
 	if actual.Action.Type != act {
 		return 0, fmt.Errorf("GATEWAY_FILTER_READBACK_FAILED field=action actual=0x%x expected=0x%x", actual.Action.Type, act)
 	}
-	if e := validateFilterFlags(actual.Flags); e != nil {
+	if actual.Flags&flags != flags {
+		if spec.vpn.weight != 0 {
+			return 0, fmt.Errorf("VPN_FILTER_READBACK")
+		}
+		return 0, fmt.Errorf("SSH_LOCK_PERSISTENCE_READBACK_FAILED")
+	}
+	if e := validateFilterFlags(actual.Flags &^ flags); e != nil {
 		return 0, e
 	}
-	if actual.Count != uint32(len(conditions)) || actual.Conditions == nil {
+	if actual.Count != uint32(len(conditions)) || (actual.Count != 0 && actual.Conditions == nil) {
 		return 0, fmt.Errorf("GATEWAY_FILTER_READBACK_FAILED field=conditions count=%d expected=%d null=%t", actual.Count, len(conditions), actual.Conditions == nil)
+	}
+	if actual.Count == 0 {
+		return actual.ID, nil // VPN default action deliberately has no conditions.
 	}
 	returned := unsafe.Slice(actual.Conditions, int(actual.Count))
 	wantFields, gotFields := make([]string, len(conditions)), make([]string, len(returned))
@@ -350,7 +465,9 @@ func filterOperation(h uintptr, key, sub windows.GUID, spec Specification, verif
 		if got.Key != want.Key || got.Match != want.Match || got.Value.Type != want.Value.Type {
 			return 0, fmt.Errorf("GATEWAY_CONDITION_READBACK_FAILED index=%d field=%s expected=%s match=%d type=%d expected_type=%d", i, got.Key.String(), want.Key.String(), got.Match, got.Value.Type, want.Value.Type)
 		}
-		if got.Value.Type == 1 && uint8(got.Value.Data) != uint8(want.Value.Data) || got.Value.Type == 2 && uint16(got.Value.Data) != uint16(want.Value.Data) {
+		if got.Value.Type == 1 && uint8(got.Value.Data) != uint8(want.Value.Data) ||
+			got.Value.Type == 2 && uint16(got.Value.Data) != uint16(want.Value.Data) ||
+			got.Value.Type == 3 && uint32(got.Value.Data) != uint32(want.Value.Data) {
 			return 0, fmt.Errorf("GATEWAY_PORT_PROTOCOL_READBACK_FAILED")
 		}
 		if got.Value.Type == 4 {
@@ -362,6 +479,9 @@ func filterOperation(h uintptr, key, sub windows.GUID, spec Specification, verif
 			if got.Value.Data == 0 || want.Value.Data == 0 || *(*v4Mask)(valuePointer(&got.Value)) != *(*v4Mask)(valuePointer(&want.Value)) {
 				return 0, fmt.Errorf("GATEWAY_ADDRESS_SCOPE_READBACK_FAILED")
 			}
+		}
+		if got.Value.Type == 257 && (got.Value.Data == 0 || want.Value.Data == 0 || *(*v6Mask)(valuePointer(&got.Value)) != *(*v6Mask)(valuePointer(&want.Value))) {
+			return 0, fmt.Errorf("GATEWAY_ADDRESS_SCOPE_READBACK_FAILED")
 		}
 		if got.Value.Type == 12 {
 			actualBlob := (*blob)(valuePointer(&got.Value))

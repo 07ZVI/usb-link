@@ -32,6 +32,12 @@ public sealed partial class Dashboard
 #endif
     }
 
+    void OpenDiskUsageDuplicates()
+    {
+        OpenDiskUsage();
+        diskUsage?.PromptOrEnterDuplicateImages();
+    }
+
 #if USBLINK_DESIGN_TOOLS
     /// Design tools only: renders the window to PNGs (scanning, finished, filtered, dark) and exits.
     static async Task DiskShots(PageHost page, DiskUsageView view, string dir)

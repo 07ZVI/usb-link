@@ -16,11 +16,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
-	"suhang/usbnet/internal/app/remoteupdate"
 	"suhang/usbnet/internal/diagnostics/coreterm"
 	"suhang/usbnet/internal/platform/windows/machinepaths"
 	"suhang/usbnet/internal/transport/ipadsession"
@@ -53,7 +51,7 @@ func installationPaths() (*nativeInstallation, error) {
 
 // The setup runs from its original download/USB location and exits after the
 // transaction. No permanent copy of the setup is placed inside Program Files.
-func InstallRelease(ctx context.Context, version string, archive io.ReaderAt, size int64) (path string, result error) {
+func InstallRelease(ctx context.Context, version string, archive io.ReaderAt, size int64, cleanupOnly bool) (path string, result error) {
 	token := windows.GetCurrentProcessToken()
 	u, e := token.GetTokenUser()
 	session, se := shareTokenDWORD(token, windows.TokenSessionId)
@@ -72,12 +70,16 @@ func InstallRelease(ctx context.Context, version string, archive io.ReaderAt, si
 		return "", e
 	}
 	defer func() { result = errors.Join(result, unlock()) }()
-	RepairProtectedStores()
-	if e := ValidateInstallationPayload(version, archive, size); e != nil {
+	// Component preparation can take minutes after the wizard's first
+	// preflight. Recheck under the same lease used to schedule uninstall
+	// deletions, before creating paths or entering any repair/resume branch.
+	if e = pendingInstallationRemoval(); e != nil {
 		return "", e
 	}
-	ops, e := installationPaths()
-	if e != nil {
+	if !cleanupOnly {
+		RepairProtectedStores()
+	}
+	if e := ValidateInstallationPayload(version, archive, size); e != nil {
 		return "", e
 	}
 	self, e := os.Executable()
@@ -93,13 +95,22 @@ func InstallRelease(ctx context.Context, version string, archive io.ReaderAt, si
 	if e != nil {
 		return "", e
 	}
+	if cleanupOnly && (!present || !acceptedCleanupMatches(t, next, u.User.Sid.String())) {
+		return "", fmt.Errorf("INSTALL_CLEANUP_CHANGED_RETRY_SETUP: 安装状态已变更，请重新运行安装向导。")
+	}
+	ops, e := installationPaths()
+	if e != nil {
+		return "", e
+	}
 	if present && t.Phase != InstallComplete && t.Phase != InstallRolledBack {
 		rollbackOnly := canFinishInstallationRollback(t, u.User.Sid.String(), version)
 		if t.OwnerSID != u.User.Sid.String() || (t.Next != next && !rollbackOnly) {
 			return "", fmt.Errorf("INSTALL_PENDING_USE_ORIGINAL_SETUP")
 		}
-		if e = repairOrphanInstallationIntegrations(); e != nil {
-			return "", e
+		if !acceptedCleanupPhase(t.Phase) {
+			if e = repairOrphanInstallationIntegrations(); e != nil {
+				return "", e
+			}
 		}
 		if t.Phase == InstallStaged {
 			if e = stageInstallationRelease(ops, t, self, archive, size); e != nil {
@@ -144,18 +155,8 @@ func InstallRelease(ctx context.Context, version string, archive io.ReaderAt, si
 		return "", e
 	}
 	if found {
-		if previous.OwnerSID != u.User.Sid.String() {
-			return "", fmt.Errorf("INSTALL_OWNER_CHANGED")
-		}
-		r, e := readReceipt(filepath.Dir(previous.Executable))
-		if e != nil {
+		if e := checkSetupReleaseChoice(previous, u.User.Sid.String(), version, func() (string, error) { return sum, nil }); e != nil {
 			return "", e
-		}
-		if r.Version == version && previous.SHA256 != sum {
-			return "", fmt.Errorf("INSTALL_SAME_VERSION_CHANGED")
-		}
-		if remoteupdate.Newer(r.Version, version) {
-			return "", fmt.Errorf("INSTALL_DOWNGRADE_USE_UNINSTALL_FIRST")
 		}
 		want, planError := plannedInstallationInventory(next, archive, size)
 		if planError != nil {
@@ -264,52 +265,22 @@ func writeInstallationJSON(path string, v any) error {
 	if e != nil || len(b) > 32768 {
 		return fmt.Errorf("INSTALL_RECORD_INVALID")
 	}
-	if _, e = coreProtectedRead(path, false, false); e != nil && !os.IsNotExist(e) && e != windows.ERROR_FILE_NOT_FOUND {
+	_, e = coreProtectedRead(path, false, false)
+	if e != nil && !os.IsNotExist(e) && e != windows.ERROR_FILE_NOT_FOUND {
 		return e
 	}
-	sd, e := windows.SecurityDescriptorFromString("O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")
-	if e != nil {
-		return e
-	}
-	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-	temp := path + ".tmp"
-	if _, err := os.Lstat(temp); err == nil {
-		if err = installationReleaseFiles.prefix(temp, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }); err != nil {
-			return err
-		}
-		if err = os.Remove(temp); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	h, e := windows.CreateFile(windows.StringToUTF16Ptr(temp), windows.GENERIC_WRITE, 0, &sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
-	if e != nil {
-		return fmt.Errorf("INSTALL_RECORD_WRITE_PENDING: %w", e)
-	}
-	f := os.NewFile(uintptr(h), temp)
-	if f == nil {
-		windows.CloseHandle(h)
-		return fmt.Errorf("INSTALL_RECORD_HANDLE_FAILED")
-	}
-	defer os.Remove(temp)
-	_, e = f.Write(b)
-	if e == nil {
-		e = f.Sync()
-	}
-	e = errors.Join(e, f.Close())
-	if e != nil {
-		return e
-	}
-	return windows.MoveFileEx(windows.StringToUTF16Ptr(temp), windows.StringToUTF16Ptr(path), windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	return publishProtectedRecord(path, b, e == nil)
 }
 func (o *nativeInstallation) Save(t InstallationTransaction) error {
-	phase := t.Phase
-	installationProgressPhase.Store(&phase)
 	if e := validateInstallationTransaction(t); e != nil {
 		return e
 	}
-	return writeInstallationJSON(filepath.Join(o.state, InstallationTransactionName), t)
+	if e := writeInstallationJSON(filepath.Join(o.state, InstallationTransactionName), t); e != nil {
+		return e
+	}
+	phase := t.Phase
+	installationProgressPhase.Store(&phase)
+	return nil
 }
 func (o *nativeInstallation) Verify(t InstallationTransaction) error {
 	disk, ok, e := readInstallationTransaction()
@@ -320,9 +291,13 @@ func (o *nativeInstallation) Verify(t InstallationTransaction) error {
 	if e != nil || u.User.Sid.String() != t.OwnerSID {
 		return fmt.Errorf("INSTALL_OWNER_CHANGED")
 	}
+	requiresPublished := installationRequiresPublishedCore(t.Phase)
 	if transition, pending, err := readCoreTransition(); err != nil {
 		return err
 	} else if pending {
+		if requiresPublished {
+			return fmt.Errorf("INSTALL_PUBLISHED_SERVICE_TRANSITION_PENDING")
+		}
 		allowedSource := func(b CoreServiceBinding) bool {
 			if b == (CoreServiceBinding{1, ProductID, t.OwnerSID, filepath.Join(o.app, BinaryName), t.Next.SHA}) {
 				return true
@@ -352,7 +327,7 @@ func (o *nativeInstallation) Verify(t InstallationTransaction) error {
 	}
 	defer m.Disconnect()
 	s, b, e := ownedCoreService(m)
-	if t.Previous == nil && e == windows.ERROR_SERVICE_DOES_NOT_EXIST {
+	if !requiresPublished && t.Previous == nil && e == windows.ERROR_SERVICE_DOES_NOT_EXIST {
 		return nil
 	}
 	if e != nil {
@@ -360,7 +335,7 @@ func (o *nativeInstallation) Verify(t InstallationTransaction) error {
 	}
 	defer s.Close()
 	allowed := b == CoreServiceBinding{1, ProductID, t.OwnerSID, filepath.Join(o.app, BinaryName), t.Next.SHA}
-	if t.Previous != nil {
+	if !requiresPublished && t.Previous != nil {
 		prev := *t.Previous
 		backup := prev
 		backup.Executable = filepath.Join(o.previous, BinaryName)
@@ -471,8 +446,11 @@ func (o *nativeInstallation) Start(t InstallationTransaction) error {
 	began := time.Now()
 	RepairProtectedStores()
 	exe := filepath.Join(o.app, BinaryName)
-	if e := bindCoreService(exe, nil, "", false); e != nil {
-		return fmt.Errorf("bind_service: %w", e)
+	expected := CoreServiceBinding{1, ProductID, t.OwnerSID, exe, t.Next.SHA}
+	if current, err := CurrentCoreBinding(); err != nil || current != expected {
+		if e := bindCoreService(exe, nil, "", false); e != nil {
+			return fmt.Errorf("bind_service: %w", e)
+		}
 	}
 	if e := SetStartupContext(context.Background(), t.StartupEnabled, exe); e != nil {
 		return fmt.Errorf("startup_context: %w", e)
@@ -488,8 +466,25 @@ func (o *nativeInstallation) Start(t InstallationTransaction) error {
 	}
 	return startEvidence(StartCoreService(), t.Next.Version, began)
 }
-func (o *nativeInstallation) AwaitAcceptance(ctx context.Context, t InstallationTransaction) error {
+func (o *nativeInstallation) AwaitAcceptance(ctx context.Context, t InstallationTransaction, resumed bool) error {
 	began := time.Now()
+	if resumed {
+		expected := CoreServiceBinding{1, ProductID, t.OwnerSID, filepath.Join(o.app, BinaryName), t.Next.SHA}
+		if current, e := CurrentCoreBinding(); e != nil || current != expected {
+			return fmt.Errorf("INSTALL_RESUME_CORE_BINDING_CHANGED")
+		}
+		status, e := coreServiceExitStatus()
+		if e != nil {
+			return e
+		}
+		// A manual-start service is stopped after reboot even if the last
+		// installer had already started it. Start only the pinned candidate.
+		if status.State == serviceStoppedState {
+			if e = StartCoreService(); e != nil {
+				return startEvidence(e, t.Next.Version, began)
+			}
+		}
+	}
 	return startEvidence(o.awaitAcceptance(ctx, t), t.Next.Version, began.Add(-30*time.Second))
 }
 func (o *nativeInstallation) awaitAcceptance(ctx context.Context, t InstallationTransaction) error {
@@ -583,25 +578,29 @@ func (o *nativeInstallation) Restore(t InstallationTransaction) error {
 	if e := o.Verify(t); e != nil {
 		return fmt.Errorf("restore_verify: %w", e)
 	}
+	if e := recoverCoreServiceTransition(); e != nil {
+		return fmt.Errorf("restore_service_transition: %w", e)
+	}
 	current, found, e := readCoreBinding()
 	if e != nil {
 		return fmt.Errorf("restore_read_binding: %w", e)
 	}
-	if found {
-		if e = StopExpectedCoreService(current); e != nil {
-			return fmt.Errorf("restore: %w", e)
-		}
-	}
 	if t.Previous == nil {
+		exe := filepath.Join(o.app, BinaryName)
+		expected := CoreServiceBinding{1, ProductID, t.OwnerSID, exe, t.Next.SHA}
+		if found && current != expected {
+			return fmt.Errorf("INSTALL_RESTORE_CORE_BINDING_CHANGED")
+		}
 		if e = cleanInstallationPartials(o.candidate, o.app, t.NextFiles); e != nil {
 			return e
 		}
 		if found {
+			// Removal stops a live candidate and also handles an already absent
+			// service with its exact binding left by interrupted deletion.
 			if e = RemoveExpectedCoreService(current); e != nil {
 				return e
 			}
 		}
-		exe := filepath.Join(o.app, BinaryName)
 		if Verify(exe) == nil {
 			if e = removeFailedInstallationIntegrations(exe); e != nil {
 				return e
@@ -614,6 +613,11 @@ func (o *nativeInstallation) Restore(t InstallationTransaction) error {
 			return e
 		}
 		return removeReleaseFiles(o.candidate, t.NextFiles)
+	}
+	if found {
+		if e = StopExpectedCoreService(current); e != nil {
+			return fmt.Errorf("restore: %w", e)
+		}
 	}
 	old := *t.Previous
 	if err := cleanInstallationPartials(o.candidate, o.app, t.NextFiles); err != nil {
@@ -891,6 +895,6 @@ func ensureCompletedInstallationReady(ctx context.Context, o *nativeInstallation
 			return UpdateShortcut(exe, false)
 		},
 		Start: StartCoreService,
-		Await: func(ctx context.Context) error { return o.AwaitAcceptance(ctx, t) },
+		Await: func(ctx context.Context) error { return o.AwaitAcceptance(ctx, t, false) },
 	})
 }

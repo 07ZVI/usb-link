@@ -746,22 +746,20 @@ func runCoreLoginUI(ctx context.Context, cancel context.CancelFunc, exe string, 
 	// before any tray or renderer exists; a second launch only requests focus.
 	registerCtx, registerStop := context.WithTimeout(ctx, 45*time.Second)
 	registerPayload, _ := json.Marshal(map[string]any{"action": "ui-register", "ui_open": !minimized})
-	var registration json.RawMessage
-	for registerCtx.Err() == nil {
-		registration, err = call(registerCtx, "action", registerPayload)
-		if err == nil || err.Error() != "CORE_INITIALIZING" {
-			break
-		}
-		timer := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-registerCtx.Done():
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
+	admitted, err := registerLoginUI(registerCtx, 100*time.Millisecond, func(c context.Context) (json.RawMessage, error) {
+		return call(c, "action", registerPayload)
+	})
 	registerStop()
-	admitted, confirmed := loginUIAdmission(registration)
-	if err != nil || !confirmed {
+	if err != nil {
+		if ctx.Err() == nil && !stopLoginUIForVerifiedReplacement(func() bool {
+			return connectioninstall.LocalInstallationDraining(exe)
+		}, func() bool { return handoffLoginUI(exe, minimized) }, cancel) {
+			code, _, detail := ipadncm.CoreLinkErrorCode(err)
+			if detail != "" {
+				code += " · " + detail
+			}
+			dialog("USB Link 介面未能連到已安裝的背景服務。請稍候從開始功能表再次開啟 USB Link。\n\n"+code, 0x10)
+		}
 		return
 	}
 	if !admitted {
@@ -909,13 +907,17 @@ func runCoreLoginUI(ctx context.Context, cancel context.CancelFunc, exe string, 
 			}
 			timings := uiTimings.Take()
 			linkReport, linkDelivered := ipadncm.TakeCoreLinkReport()
+			requestedReplay := replay.Swap(false)
 			q, _ := json.Marshal(struct {
 				Replay    bool                 `json:"replay"`
 				UITimings []uistartup.Timing   `json:"ui_timings,omitempty"`
 				UIIPC     *ipadncm.UIIPCReport `json:"ui_ipc,omitempty"`
-			}{replay.Swap(false), timings, linkReport})
+			}{requestedReplay, timings, linkReport})
 			b, err := call(readCtx, "snapshot", q)
 			if err != nil {
+				if requestedReplay {
+					replay.Store(true)
+				}
 				uiTimings.Restore(timings)
 				readFailure()
 				linkFailed("read", err)
@@ -933,6 +935,9 @@ func runCoreLoginUI(ctx context.Context, cancel context.CancelFunc, exe string, 
 				} `json:"login_ui"`
 			}
 			if json.Unmarshal(b, &snapshot) != nil || snapshot.Version != version {
+				if requestedReplay {
+					replay.Store(true)
+				}
 				return nil, fmt.Errorf("CORE_VERSION_CHANGED")
 			}
 			if loginUIFollowExit(snapshot.Display) {

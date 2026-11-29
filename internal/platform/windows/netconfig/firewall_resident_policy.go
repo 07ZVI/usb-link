@@ -62,7 +62,7 @@ func residentSpecs(role, guid, alias, exe string) ([]nativeRuleSpec, error) {
 		out = append(out, s)
 	}
 	smb := func(peer string) {
-		core("USB-Link-Native-SMB-"+guid+"-"+strings.ReplaceAll(peer, ".", "-"), peer, "445", "System", "LanmanServer", 6, "10.6.9.1", "Any")
+		core(smbCoreSpec(guid, peer).Name, peer, "445", "System", "Any", 6, "10.6.9.1", "Any")
 	}
 	switch role {
 	case "mac":
@@ -120,6 +120,28 @@ func residentSpecs(role, guid, alias, exe string) ([]nativeRuleSpec, error) {
 		return nil, errors.New("USB_RESIDENT_ROLE_INVALID")
 	}
 	return out, nil
+}
+
+// Previous releases also required a LanmanServer service SID. Windows can
+// attribute native SMB to System with no service SID. Recognize only the old,
+// narrower compiled rule during ownership readback and migration.
+func residentLegacySMBSpec(s nativeRuleSpec) nativeRuleSpec {
+	if s.Program == "System" && s.Service == "Any" && s.Ports == "445" && strings.HasPrefix(s.Name, "USB-Link-Native-SMB-") {
+		s.Service = "LanmanServer"
+	}
+	return s
+}
+
+func residentSpecsMatch(compiled, stored []nativeRuleSpec) bool {
+	if len(compiled) != len(stored) {
+		return false
+	}
+	for i, s := range compiled {
+		if stored[i] != s && stored[i] != residentLegacySMBSpec(s) {
+			return false
+		}
+	}
+	return true
 }
 
 // These anchors cannot drift even with a protected receipt. Defaults/security
@@ -217,8 +239,13 @@ func residentRecognizeLegacySource(specs []nativeRuleSpec, obs []residentRuleObs
 		return nil, errors.New("USB_RESIDENT_LEGACY_SOURCE_REQUIRED")
 	}
 	program := ""
+	legacySMB := false
 	for i, o := range obs {
 		if !o.Present || verifyFirewallConstraints(o.Constraints, specs[i], 1) == nil {
+			continue
+		}
+		if old := residentLegacySMBSpec(specs[i]); old != specs[i] && verifyFirewallConstraints(o.Constraints, old, 1) == nil {
+			legacySMB = true
 			continue
 		}
 		v := o.Constraints["MSFT_NetApplicationFilter/AppPath"]
@@ -232,7 +259,10 @@ func residentRecognizeLegacySource(specs []nativeRuleSpec, obs []residentRuleObs
 		program = candidate
 	}
 	if program == "" {
-		return nil, nil
+		if !legacySMB {
+			return nil, nil
+		}
+		program = specs[0].Program
 	}
 	old, e := residentSpecs(role, guid, alias, program)
 	if e != nil {
@@ -240,7 +270,10 @@ func residentRecognizeLegacySource(specs []nativeRuleSpec, obs []residentRuleObs
 	}
 	for i, o := range obs {
 		if o.Present && verifyFirewallConstraints(o.Constraints, specs[i], 1) != nil && verifyFirewallConstraints(o.Constraints, old[i], 1) != nil {
-			return nil, errors.New("USB_RESIDENT_UNKNOWN_RULE")
+			old[i] = residentLegacySMBSpec(old[i])
+			if verifyFirewallConstraints(o.Constraints, old[i], 1) != nil {
+				return nil, errors.New("USB_RESIDENT_UNKNOWN_RULE")
+			}
 		}
 	}
 	if e = verify(program); e != nil {
@@ -254,16 +287,16 @@ func residentLedgerValid(v residentLedger) error {
 		return errors.New("USB_RESIDENT_LEDGER_INVALID")
 	}
 	compiled, e := residentSpecs(v.Role, v.GUID, v.Specs[0].Alias, v.Specs[0].Program)
-	if e != nil || !reflect.DeepEqual(compiled, v.Specs) {
+	if e != nil || !residentSpecsMatch(compiled, v.Specs) {
 		return errors.New("USB_RESIDENT_LEDGER_SCOPE_INVALID")
 	}
 	prior := v.Specs
 	if len(v.Previous) != 0 {
 		old, e := residentSpecs(v.Role, v.GUID, v.Previous[0].Alias, v.Previous[0].Program)
-		if e != nil || !reflect.DeepEqual(old, v.Previous) || len(old) != len(v.Specs) || v.Phase == "complete" {
+		if e != nil || !residentSpecsMatch(old, v.Previous) || len(old) != len(v.Specs) || v.Phase == "complete" {
 			return errors.New("USB_RESIDENT_LEDGER_SCOPE_INVALID")
 		}
-		prior = old
+		prior = v.Previous
 	}
 	for i, b := range v.Before {
 		if !b.Present {

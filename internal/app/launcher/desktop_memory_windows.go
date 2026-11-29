@@ -7,15 +7,16 @@ import (
 	"context"
 	"errors"
 	"suhang/usbnet/internal/app/connectioninstall"
+	"suhang/usbnet/internal/app/setupwizard"
 )
 
-func checkBundledInstallation() (bool, error) {
+func checkBundledInstallation() (setupwizard.InstallationPlan, error) {
 	archive, payloadError := macArchive(bundledDesktopAsset)
 	if payloadError == nil {
 		payloadError = connectioninstall.ValidateInstallationPayload(version, archive.Reader, archive.Size)
 	}
-	cleanup, stateError := connectioninstall.PlanLocalInstallationForSetup(version)
-	return cleanup, errors.Join(payloadError, stateError)
+	cleanup, resumeAccepted, stateError := connectioninstall.PlanLocalInstallationForSetup(version)
+	return setupwizard.InstallationPlan{CleanupLegacy: cleanup, ResumeAcceptedCleanup: resumeAccepted}, errors.Join(payloadError, stateError)
 }
 
 // Embedded bytes remain the verification authority. Release numbers select
@@ -55,17 +56,17 @@ func prepareBundledDesktop() (string, error) {
 }
 
 // Setup stages the complete immutable UI before stopping the previous core.
-func installBundledRelease(ctx context.Context) (string, error) {
+func installBundledRelease(ctx context.Context, cleanupOnly bool) (string, error) {
 	if !connectioninstall.DesktopStreamingEnabled() {
 		b, e := payload.ReadFile(bundledDesktopAsset)
 		if e != nil {
 			return "", e
 		}
-		return connectioninstall.InstallRelease(ctx, version, bytes.NewReader(b), int64(len(b)))
+		return connectioninstall.InstallRelease(ctx, version, bytes.NewReader(b), int64(len(b)), cleanupOnly)
 	}
 	archive, e := macArchive(bundledDesktopAsset)
 	if e != nil {
 		return "", e
 	}
-	return connectioninstall.InstallRelease(ctx, version, archive.Reader, archive.Size)
+	return connectioninstall.InstallRelease(ctx, version, archive.Reader, archive.Size, cleanupOnly)
 }

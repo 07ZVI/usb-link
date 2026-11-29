@@ -1,123 +1,57 @@
 # Desktop design system
 
-The Windows desktop app follows Apple's macOS Human Interface Guidelines for type, spacing and control sizes, and
-Mole's status board for its look: one open borderless canvas on a warm gold gradient, typographic underline tabs, unboxed rows separated by 1px horizontal hairlines (`Line` / `LineStrong`), and big tabular numbers. No closed card borders or planet illustrations; pages get their weight from typography, whitespace, and clean hairline dividers.
-Every value below is a token in `desktop/Controls/Components.cs` (`Scale`) or `desktop/Theme/Palette.cs`; views use the
-names, never ad-hoc numbers. 1 pt = 1 DIP, so Windows display scaling stays the only scale.
+The Windows desktop app combines Apple's macOS Human Interface Guidelines for typography, spacing, and System Settings colored icon tiles with frosted Bento surfaces over a warm diagonal sky gradient (`BgFrom` → `BgTo`). Elevated frosted cards (`Card` fill + `1px` `Stroke` border + `16pt` `CardRadius`), inset sub-cards (`SubCard`), soft tinted status capsules (`StatusPill`), and a global `Ctrl+K` quick-jump command palette unify all 6 feature modules into one cohesive cockpit.
 
-## Pages
+Every value below is a token in `desktop/Controls/Components.cs` (`Scale`) or `desktop/Theme/Palette.cs`; views use the names, never ad-hoc numbers. 1 pt = 1 DIP, so Windows display scaling stays the only scale.
 
-The switcher holds five pages; each has one job, and nothing appears on two pages.
+## Pages & Global Navigation
+
+The centered segmented dock (`NavBar`) holds six pages with leading icons and `Ctrl+1..6` shortcuts; pressing `Ctrl+K` (or clicking `快速跳轉` in the top bar) opens a Raycast / PowerToys style fuzzy launcher across all 12 sub-features. When viewing any non-Overview page on wide windows (`≥ 920 pt`), a live peer status pill stays visible in the top bar.
 
 | Page | Content |
 | --- | --- |
-| 總覽 | Asymmetric 2-column Bento Cockpit (`7*,36,5*` on width ≥ 880 pt, single column below). Left column: 「Windows 主機地址」 (clickable 40-pt IP + copy button + dot status) paired with live total throughput (`MB/s`) and Mac/iPad bandwidth ratio bar, followed by a `Rule()` and the 60-s shared traffic chart (interactive hover crosshair readout + clickable Mac/iPad legend focus). Right column: Mac row, `Rule()`, iPad row, `Rule()`, and the `SMB 快速共享` quick row (toggle, status, clickable URL, `管理共享 →`). |
-| 共享 | A full-width address banner (SMB address, Mac and iPad how-to chips, the sharing switch and its state, copy), then the shared folders as the main column and a 340-pt side column with account (including copy password), guest access and repair. Below 820 pt the side column moves under the folders. |
-| 安全 | Security center underline tabs (including OpenSSH installation, service controls and per-account public keys) and the task manager (borderless scroll container with `1px` `LineStrong` header and `Line` row dividers). |
-| 磁碟 | Disk space map (defaults to Sunburst, switchable to Treemap or List) with its inspector. |
-| 設定 | 「一般」 switches (start at login, network-only, and 「外觀主題」: 跟隨系統 / 淺色 / 深色), then 「連線診斷」: internet sharing and the folded detailed diagnostics. |
+| 總覽 | Asymmetric 2-column Bento Cockpit (`6.6*,16,5.4*` on width ≥ 880 pt, single column below). Left column: elevated frosted card containing 「Windows 主機地址」 (clickable 40-pt IP chip + live total throughput `MB/s` + Mac/iPad bandwidth ratio bar) above the 60-s dual-series traffic chart (hover crosshair readout + clickable Mac/iPad legend focus). Right column: frosted peer card (Mac, iPad, USB device inventory) above a 3-row Quick Services card (`SMB 快速共享`, `經 USB 代理 聯網`, `OpenSSH (sshd)`). |
+| 共享 | Full-width frosted address banner (clickable `smb://10.6.9.1/` badge, Mac Finder `⌘K` and iPad Files how-to chips, master sharing switch + status, copy button), followed by shared folders with dual `SubCard` principal permission editors (`專用帳戶` & `訪客`) and a 340-pt side column for dedicated SMB credentials, guest access, and SMB repair. |
+| 安全 | Five-tab frosted-pill security center (`程式規則`, `USB 直連`, `Windows 防火牆`, `OpenSSH`, `連線診斷` with `Alt+1..5` shortcuts). `程式規則` pairs a 2-row frosted proxy/VPN bar (status-tinted connectivity probe banner + right-anchored `進階設定`) with the single-row-toolbar live process & Authenticode monitor (segmented rule/traffic filter pills with live counts, inline `/` search + clear button, tinted signature verdict capsules, publisher & temporary-folder cues, unsaved draft dots, and an icon-led expandable `SubCard` certificate inspector with `開啟位置` & `複製路徑`). `USB 直連`, `Windows 防火牆`, `OpenSSH`, and `連線診斷` each feature summary status banners, real `ProgramIconView` tiles, structured protocol/endpoint chips, above-the-fold `authorized_keys` management, and a `全部顯示 / 只看 USB / 只看 TCP` diagnostics scope switcher. |
+| 磁碟 | Disk space analyzer & duplicate photo studio: launchpad with ring-gauge drive cards, recent scans, and quick-scan presets (`圖片資料夾`, `使用者目錄`, `下載資料夾`, `桌面`, `暫存目錄`), plus 4 workspace modes — Sunburst (`環狀`), Treemap (`方塊`), three-scope List (`資料夾內容`, `最大檔案`, `副檔名排行`), and Duplicate & Similar Images (`圖片去重`, dual SHA-256 + 64-bit 2D DCT pHash / 8×8 luma / 4×4 RGB engine with Smart Select, folder lock protection, and Head-to-Head Inspector preview) — backed by `ext:` filter DSL and a unified batch recycle collector (`待清理`). |
+| 檔案 | Three-tab file utility suite (`資料夾連結`, `EXE 簽章`, `SHA-256`) supporting drag-and-drop from File Explorer, visual NTFS Junction source-to-link mapping, result filter pills (`全部` / `通過` / `待查看`), live expected SHA-256 verification pill, and CSV export. |
+| 設定 | Centered `880 pt` System Settings column: 「一般」 (`開機自動啟動`, `僅保留網路連線`, `外觀主題`, `畫面縮放`), 「連線診斷」 (`共享電腦網路給 Mac`, required component status), and the collapsible raw diagnostic stream (`詳細診斷 / 調試資訊`). |
 
-The overview is a column of at most 1120 pt, centered. Only the chart flexes: it takes the height the window leaves
-(140–400 pt) so nothing else stretches. The default window is 1040 × 700. When the window is short, the overview
-steps down through the density levels before it scrolls.
-Device rows wrap identity, traffic and actions onto separate lines below 900 pt of available row width.
+The overview is at most 1140 pt wide, centered. Only the chart flexes (140–400 pt) so nothing else stretches. When the window is short, the overview steps down through three density levels before scrolling.
 
 ## Type (macOS text styles)
 
 | Token | Size | Weight | Use |
 | --- | --- | --- | --- |
-| `Display` | 40 | Bold | the one hero number of the overview (host address) |
-| `LargeTitle` | 26 | Bold | tool page titles, live traffic, disk totals |
-| `Title1` | 22 | Bold | the SMB address on the share page |
-| `Title2` | 17 | Semibold | card titles of devices, dialog titles, live traffic |
+| `Display` | 40 | Bold | the hero host IP address on the overview |
+| `LargeTitle` | 26 | Bold | tool page hero totals, live traffic, disk totals |
+| `Title1` | 22 | Bold | tool page headers and the SMB server address |
+| `Title2` | 17 | Semibold | device card titles, dialog titles, OpenSSH state |
 | `Title3` | 15 | Semibold | card and section headings, brand name |
-| `Body` | 13 | Regular / Medium for row titles and buttons | everything else |
-| `Callout` | 12 | Regular | secondary lines, captions under values, small buttons |
+| `Body` | 13 | Regular / Medium / Semibold | primary row titles, buttons, table cells |
+| `Callout` | 12 | Regular | secondary lines, captions under values, compact pills |
 | `Subheadline` | 11 | Regular | row descriptions, badges, footnotes in cards |
-| `Footnote` | 10 | Regular | chart axis notes only |
-
-Older names map onto the same steps: `Caption` = Subheadline, `Secondary` = Callout, `Section` = Title3,
-`Title` = Title2, `Page` = Title1, `Hero` = Display.
+| `Footnote` | 10 | Regular | chart axis notes and keyboard shortcut hints |
 
 ## Spacing (4-pt grid)
 
 `Hair 2 · Tight 4 · Snug 6 · Small 8 · Medium 12 · Regular 16 · Large 20 · XLarge 24 · XXLarge 32`
 
-| Where | Value |
-| --- | --- |
-| Window content margin | 20 (`Margin`); top is 8 under the custom title bar |
-| Title bar row → page | 16 |
-| Page header → page body | 20; banner and footer sit 12 away |
-| Between cards (bento gaps, columns) | 12 (`Gutter`) |
-| Card padding | 16 (`Inset`); the overview hero and the share banner use 24 × 20 |
-| Overview column | at most 1000 wide, centered |
-| Inside a card: heading → content | 12; related lines 2–6 |
-| Icon → its label | 6 in buttons, 12 in rows |
-| Buttons in a row | 8 |
-
 Dense layouts (small windows) use `Scale.Pad(level, value)`, which scales a value and snaps it back onto the grid.
 
-## Shapes
+## Surfaces & Controls
 
-| Token | Radius |
+| Surface / Control | Specification |
 | --- | --- |
-| `MarkRadius` | 3 — color dots, bars, legend chips |
-| `ControlRadius` / `TileRadius` | 8 — fields, menus, small tiles |
-| `CardRadius` | 16 — tiles, grouped lists, flyouts |
-| `PanelRadius` | 20 — large surfaces |
-| capsules | height / 2 — buttons, pills, the switcher, segmented controls |
-
-Tiles and cards are transparent and borderless on the warm gradient (`Card()` uses `CornerRadius(0)` and `Brushes.Transparent`). Hairline `Line` / `LineStrong` (`1px`) is used for horizontal dividers between multi-row lists and tables, and bottom-line text/combo inputs.
-
-## Controls
-
-| Control | Size |
-| --- | --- |
-| Push button (`Action`) | 30 tall capsule, 14 side padding, 13-pt Medium label, 14-pt symbol 6 away |
-| Small button (inside cards) | 26 tall capsule, 12-pt label |
-| Icon button | 30 × 30 circle, 16-pt symbol |
-| Text field, combo box | 30 tall, borderless bottom-line (`0,0,0,1` `LineStrong` → `Accent` on focus) |
-| Segmented control | 30 tall capsule: 24-pt segments inside a 2-pt inset |
-| Page switcher | Open typographic tabs with `2px` `Accent` bottom underline, centered in the title bar |
-| Tabs (security) | Open typographic tabs with `2px` `Accent` bottom underline and `HoverTint` hover |
-| Status pill | Unboxed dot + 12-pt Semibold label |
-| Settings row | at least 44 tall: 12 · 16-pt unboxed line icon · 12 · title and description · 12 · control · 12; full-width `Rule()` separators |
-
-## Color
-
-- Window: a diagonal gradient `BgFrom` → `BgTo` — paper to gold in light, espresso to amber in dark — behind every page.
-- Accent: gold (`Accent`), used for charts, links and selection; status keeps green / amber / red.
-- Primary action: `PrimaryFill` / `PrimaryInk` — a cream capsule with espresso text in dark, espresso with cream text in light.
-- Settings tiles: `TileBlue`, `TileGreen`, `TileOrange`, `TilePurple`, `TileTeal`, `TileGray`, identical in both themes,
-  always under a white (`OnFill`) glyph.
-- Text: `Ink` (primary label), `Muted` (secondary), `Subtle` (tertiary). Status: `Ok`, `Busy`, `Warn`, `Error` with
-  `…Soft` fills.
-- The overview orb (`Orb`) is a warm planet (`OrbWarm`) when connected and takes the status hue otherwise (amber while
-  connecting, red on error, gray when idle); the other pages have no illustration.
+| Frosted Card (`Card`) | `Card` fill (`#EBFFFFFF` light / `#DE26221E` dark), `1px` `Stroke`, `16pt` `CardRadius` |
+| Inset Sub-Card (`SubCard`) | `Field` fill, `1px` `Stroke`, `10pt` radius for nested panels and inspectors |
+| Push button (`Action`) | 30 tall capsule (`PillRadius = 15`), primary (`PrimaryFill` / `PrimaryInk`) or bordered secondary (`Control` fill + `Stroke` border + `CardHover` hover) |
+| Text field & ComboBox | 30 tall rounded field (`ControlRadius = 8`), `Field` fill, `1px` `StrokeStrong` border, `1.5px` `Accent` focus ring |
+| Page switcher (`NavBar`) | Centered frosted pill dock (`Field` + `Stroke`), active segment highlighted with `CardHover` pill and `Accent` icon |
+| Status pill (`StatusPill`) | Capsule (`CornerRadius(99)`), `<Tone>Soft` background, `6pt` status dot + `Semibold` label |
+| Settings row (`SettingRow`) | `28pt` colored `IconTile.Solid` (`TileBlue`, `TileGreen`, `TileOrange`, `TilePurple`, `TileTeal`, `TileGray`), title + description, trailing switch/chevron, separated by `1px` `Rule()` |
 
 ## Disk space map
 
-- Category hues are one warm family around the gold accent, with no cold grays:
-
-  | Category | Light | Dark |
-  | --- | --- | --- |
-  | Application | `#D29B3C` gold | `#D6A24A` |
-  | System | `#B5794A` caramel | `#BE8556` |
-  | Video | `#CC5A47` brick | `#D66A56` |
-  | Audio | `#E08F6A` apricot | `#E39A78` |
-  | Image | `#93A04E` olive | `#9DAA5C` |
-  | Document | `#5F927F` sage | `#6FA08E` |
-  | Archive | `#9A6B92` plum | `#A87CA0` |
-  | Code | `#4F8C95` muted teal | `#5F9AA2` |
-  | Disk image | `#BC6276` rose | `#C67284` |
-  | Other | `#B7AA90` sand | `#A89C84` |
-
-- Label ink follows the fill: espresso on light fills (luma above 0.6, e.g. gold and sand), white on the rest.
-- Tiles at least 120 × 84 read like a storage card: the size as a 15–26-pt Semibold number, with the name and share
-  under it, anchored 10 pt from the bottom-left corner. Smaller tiles keep a 12-pt name and an 11-pt size at the top-left.
-  Tiles under 62 × 32 have no label.
-
-## Checking a change
-
-Design builds render every screen to PNG: `--preview [--theme-dark] [--open=security|tasks|smb|details|disk|dialog]
---shot=<dir>`. Compare light and dark, and a small window (the overview steps down to compact and dense levels).
+- Category hues form one warm family around the gold accent (`CatApplication` through `CatOther`), pairing high-contrast espresso ink on light slices and white ink on deep slices.
+- Sunburst colors branches by top-level folder hue; Treemap and List color by file category or modification age.

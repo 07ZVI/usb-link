@@ -282,6 +282,30 @@ func currentPair() (string, map[int]winusb.Node, error) {
 	}
 	return pairs[0].Parent, pairs, nil
 }
+
+func waitForMacDriverPair(ctx context.Context, root string, boundPrefix int) (map[int]winusb.Node, error) {
+	readCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var ready map[int]winusb.Node
+	err := waitMacBindingReadback(readCtx, 300*time.Millisecond, func() (bool, error) {
+		current, pair, err := currentPair()
+		if err != nil {
+			return false, nil // Rebinding can temporarily remove the interface pair.
+		}
+		if !strings.EqualFold(current, root) {
+			return false, errMacBindingTargetChanged
+		}
+		for n := 0; n < boundPrefix; n++ {
+			if node := pair[n]; !strings.EqualFold(node.Service, "WinUSB") || node.Problem != 0 || len(node.Paths) == 0 {
+				return false, nil
+			}
+		}
+		ready = pair
+		return true, nil
+	})
+	return ready, err
+}
+
 func CurrentRoot() string { return currentObservedRoot() }
 
 // RetireLegacyForUpgrade stops/removes the verified legacy service before
@@ -325,7 +349,7 @@ func RunArchive(ctx context.Context, parent string, payload RuntimeArchive, mani
 func RunArchiveWithHostJoin(ctx context.Context, parent string, payload RuntimeArchive, manifest []byte, consent func(string) bool, notify func(Result), joinHost func() error) (out Result) {
 	out.Stage = "MAC_PREPARING"
 	nativeAttempt := beginNativeFailureAttempt()
-	root, pairs, e := currentPair()
+	root, _, e := currentPair()
 	if e != nil {
 		out.Error = "MAC_EXACT_PAIR_UNAVAILABLE"
 		return
@@ -356,11 +380,16 @@ func RunArchiveWithHostJoin(ctx context.Context, parent string, payload RuntimeA
 	defer f.Close()
 	l := log.New(f, "", log.Ldate|log.Ltime|log.Lmicroseconds)
 	for n := 0; n < 2; n++ {
-		if CurrentRoot() != root || ctx.Err() != nil {
-			out.Error = "MAC_TARGET_CHANGED_BEFORE_BINDING"
+		pair, err := waitForMacDriverPair(ctx, root, n)
+		if err != nil {
+			if errors.Is(err, errMacBindingTargetChanged) {
+				out.Error = errMacBindingTargetChanged.Error()
+			} else {
+				out.Error = "MAC_WINUSB_PAIR_NOT_READY"
+			}
 			return
 		}
-		if strings.EqualFold(pairs[n].Service, "WinUSB") {
+		if strings.EqualFold(pair[n].Service, "WinUSB") {
 			continue
 		}
 		zadig, e := dependencies.Ensure(ctx, "zadig")
@@ -368,40 +397,32 @@ func RunArchiveWithHostJoin(ctx context.Context, parent string, payload RuntimeA
 			out.Error = e.Error()
 			return
 		}
-		if installer.VerifySignature(zadig, l) != nil {
-			out.Error = "MAC_SIGNED_BINDING_TOOL_UNVERIFIED"
-			return
-		}
 		driverDir, e := os.MkdirTemp(dir, fmt.Sprintf("driver-mi%02x-", n))
 		if e != nil {
 			out.Error = "MAC_DRIVER_STAGE_FAILED"
 			return
 		}
-		ini, e := installer.ZadigConfig(driverDir)
-		if e != nil || os.WriteFile(filepath.Join(dir, "zadig.ini"), []byte(ini), 0600) != nil {
-			out.Error = "MAC_BINDING_PLAN_FAILED"
+		if e := installer.ExtractOne(ctx, zadig, driverDir, n, root, l); e != nil {
+			l.Printf("WinUSB package extraction failed: %v", e)
+			out.Error = "MAC_WINUSB_BINDING_FAILED"
 			return
 		}
-		if installer.ExtractOne(ctx, zadig, driverDir, n, root, l) != nil || installer.BindGenerated(driverDir, n, root, l) != nil {
+		if e := installer.BindGenerated(driverDir, n, root, l); e != nil {
+			l.Printf("WinUSB package binding failed: %v", e)
+			if errors.Is(e, installer.ErrWinUSBRestartRequired) {
+				out.Stage, out.Error = MacDriverRestartRequired, MacDriverRestartRequired
+				return
+			}
 			out.Error = "MAC_WINUSB_BINDING_FAILED"
 			return
 		}
 	}
-	verified := false
-	deadline := time.Now().Add(30 * time.Second)
-	for ctx.Err() == nil && time.Now().Before(deadline) {
-		current, p, e := currentPair()
-		if e == nil && current == root && strings.EqualFold(p[0].Service, "WinUSB") && strings.EqualFold(p[1].Service, "WinUSB") && p[0].Problem == 0 && p[1].Problem == 0 && len(p[0].Paths) > 0 && len(p[1].Paths) > 0 {
-			verified = true
-			break
+	if _, err := waitForMacDriverPair(ctx, root, 2); err != nil {
+		if errors.Is(err, errMacBindingTargetChanged) {
+			out.Error = errMacBindingTargetChanged.Error()
+		} else {
+			out.Error = "MAC_WINUSB_PAIR_NOT_READY"
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(300 * time.Millisecond):
-		}
-	}
-	if !verified {
-		out.Error = "MAC_WINUSB_PAIR_NOT_READY"
 		return
 	}
 	// Persistent factory operations hold the topology lease before the child

@@ -3,19 +3,24 @@
 package usbgateway
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"golang.org/x/sys/windows"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unsafe"
+
+	"suhang/usbnet/internal/transport/vpntunnel"
 )
 
 type journal struct {
@@ -24,9 +29,12 @@ type journal struct {
 	Keys     []string `json:"keys"`
 }
 type configuration struct {
-	Version  int       `json:"version"`
-	Grants   []Grant   `json:"grants"`
-	Journals []journal `json:"journals"`
+	VPN       VPNConfig               `json:"vpn"`
+	VPNRoutes *vpntunnel.RouteJournal `json:"vpn_routes,omitempty"`
+	Version   int                     `json:"version"`
+	Grants    []Grant                 `json:"grants"`
+	SSHLock   *sshLockJournal         `json:"ssh_lock,omitempty"`
+	Journals  []journal               `json:"journals"`
 }
 type attachment struct {
 	sub    windows.GUID
@@ -52,8 +60,24 @@ type Manager struct {
 	blockedAttempts      uint64
 	lastDrops            []map[string]any
 	lastSMBDrops         []map[string]any
+	lastSSHDrops         []map[string]any
 	networkOnlyActive    int
 	networkOnlyGroups    map[string]*networkOnlyFilterGroup
+	appNetwork           *appNetworkSession
+	sshPermit            *sshLockPermit
+	sshTempPermit        *sshLockPermit
+	sshTempTimer         *time.Timer
+	sshTempUntil         time.Time
+	sshDenyUntil         time.Time
+	sshPrompt            *SSHRequest
+	sshPromptNote        string
+	sshBlockIDs          map[uint64]bool
+	sshProblem           error
+	vpnMu                sync.Mutex
+	vpn                  *vpnSession
+	vpnFilters           *appNetworkSession
+	vpnOwners            vpntunnel.Owners
+	vpnProblem           error
 }
 type rawEvent struct {
 	filter                            uint64
@@ -85,6 +109,13 @@ func New(dir string) (*Manager, error) {
 	if e = m.recover(); e != nil {
 		return fail(e)
 	}
+	if m.conf.SSHLock != nil {
+		if err := m.closeSSHPermit(); err != nil {
+			m.sshProblem = err
+		} else if m.verifySSHBlock() != nil {
+			m.sshProblem = m.installSSHBlock()
+		}
+	}
 	var option *value
 	if e = call("FwpmEngineGetOption0", engine, 0, uintptr(unsafe.Pointer(&option))); e != nil {
 		return fail(e)
@@ -100,6 +131,19 @@ func New(dir string) (*Manager, error) {
 	if e = call("FwpmNetEventSubscribe0", engine, uintptr(unsafe.Pointer(&s)), callback, engine, uintptr(unsafe.Pointer(&m.subscription))); e != nil {
 		callbacks.Delete(engine)
 		return fail(e)
+	}
+	if m.conf.VPN.UpstreamMode != "" || len(m.conf.VPN.Rules) != 0 {
+		self, err := os.Executable()
+		if err == nil {
+			var specs []Specification
+			specs, err = vpnSpecifications(m.conf.VPN, self, 0)
+			if err == nil {
+				err = m.replaceVPNFilters(specs)
+			}
+		}
+		if err != nil {
+			m.vpnProblem = err
+		}
 	}
 	current.m = m
 	go m.run()
@@ -124,6 +168,18 @@ func (m *Manager) load() error {
 	}
 	if m.conf.Version != 1 || len(m.conf.Grants) > 256 || len(m.conf.Journals) > 32 {
 		return fmt.Errorf("GATEWAY_STORE_INVALID")
+	}
+	if j := m.conf.VPNRoutes; j != nil && !j.Valid() {
+		return fmt.Errorf("VPN_ROUTE_IDENTITY")
+	}
+	if m.conf.VPN.UpstreamMode != "" || m.conf.VPN.Port != 0 || m.conf.VPN.Password != "" || len(m.conf.VPN.Rules) != 0 {
+		m.conf.VPN = m.conf.VPN.migrateStored()
+	}
+	if err := errors.Join(m.conf.VPN.validateUpstream(false), m.conf.VPN.validateRules(true)); err != nil {
+		return err
+	}
+	if m.conf.SSHLock != nil && !m.conf.SSHLock.validate() {
+		return fmt.Errorf("SSH_LOCK_JOURNAL_INVALID")
 	}
 	for _, g := range m.conf.Grants {
 		if !validGrant(g) {
@@ -183,6 +239,12 @@ func (m *Manager) save() error {
 	return windows.MoveFileEx(windows.StringToUTF16Ptr(name), windows.StringToUTF16Ptr(m.path), windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
 }
 func (m *Manager) recover() error {
+	if m.conf.VPNRoutes != nil {
+		if err := vpntunnel.Recover(*m.conf.VPNRoutes); err != nil {
+			return fmt.Errorf("VPN_RECOVERY_REQUIRED: %w", err)
+		}
+		m.conf.VPNRoutes = nil
+	}
 	for _, j := range m.conf.Journals {
 		sub := guid(j.Sublayer)
 		if e := m.removeOwned(sub, j.Keys); e != nil {
@@ -199,21 +261,25 @@ func (m *Manager) removeOwned(sub windows.GUID, keys []string) error {
 				return e
 			}
 		}
-		var actual *sublayer
-		e := call("FwpmSubLayerGetByKey0", m.engine, uintptr(unsafe.Pointer(&sub)), uintptr(unsafe.Pointer(&actual)))
-		if isNotFound(e) {
-			return nil
-		}
-		if e != nil {
-			return e
-		}
-		owned := actual != nil && actual.Key == sub && actual.Display.Description != nil && windows.UTF16PtrToString(actual.Display.Description) == "USB Link owns this USB-scoped policy"
-		call("FwpmFreeMemory0", uintptr(unsafe.Pointer(&actual)))
-		if !owned {
-			return fmt.Errorf("GATEWAY_SUBLAYER_OWNERSHIP_CHANGED")
-		}
-		return call("FwpmSubLayerDeleteByKey0", m.engine, uintptr(unsafe.Pointer(&sub)))
+		return m.removeOwnedSublayer(sub)
 	})
+}
+
+func (m *Manager) removeOwnedSublayer(sub windows.GUID) error {
+	var actual *sublayer
+	e := call("FwpmSubLayerGetByKey0", m.engine, uintptr(unsafe.Pointer(&sub)), uintptr(unsafe.Pointer(&actual)))
+	if isNotFound(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	owned := actual != nil && actual.Key == sub && actual.Display.Description != nil && windows.UTF16PtrToString(actual.Display.Description) == "USB Link owns this USB-scoped policy"
+	call("FwpmFreeMemory0", uintptr(unsafe.Pointer(&actual)))
+	if !owned {
+		return fmt.Errorf("GATEWAY_SUBLAYER_OWNERSHIP_CHANGED")
+	}
+	return call("FwpmSubLayerDeleteByKey0", m.engine, uintptr(unsafe.Pointer(&sub)))
 }
 func (m *Manager) Attach(luid uint64, corePaths ...string) (func() error, error) {
 	return m.attach(luid, "", corePaths...)
@@ -272,6 +338,13 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 		}
 		baseSpecs = append(baseSpecs, nativeSMB...)
 	}
+	if peer == AppNetworkMacIP || luid == sharedHostLUID.Load() {
+		self, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		baseSpecs = append(baseSpecs, macAttachmentVPNPolicy(luid, luid == sharedHostLUID.Load(), self)...)
+	}
 	permitTemplate, _ := PermitPolicy(luid, "template")
 	permitCount := len(permitTemplate)
 	keys := []string{}
@@ -298,7 +371,9 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 				if e != nil {
 					return e
 				}
-				a.base[id] = true
+				if spec.vpn.weight == 0 {
+					a.base[id] = true
+				}
 			}
 			for j, g := range apps {
 				own := a.keys[len(baseSpecs)+permitCount*j : len(baseSpecs)+permitCount*(j+1)]
@@ -342,6 +417,7 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 		return func() error { return m.recoverFailedAttachment(sub, luid, keys) }, e
 	}
 	m.links[luid] = a
+	_ = m.refreshSSHPermit()
 	m.problem = ""
 	return func() error {
 		if e := m.Detach(luid); e != nil {
@@ -395,6 +471,20 @@ func (m *Manager) Detach(luid uint64) error {
 	if a == nil {
 		return nil
 	}
+	if permit := m.sshPermit; permit != nil && (permit.luid == luid || luid == sharedHostLUID.Load()) {
+		if err := m.closeSSHPermit(); err != nil {
+			m.sshProblem = err
+			return err
+		}
+	}
+	if m.appNetwork != nil && (m.appNetwork.luid == luid ||
+		slices.ContainsFunc(m.appNetwork.filters, func(f appNetworkFilter) bool { return f.sub == a.sub })) {
+		// Keep the per-app blocks after unplugging. A new attachment requires
+		// an explicit apply before the configured proxy can be used again.
+		if e := m.revokeAppNetworkPermits(); e != nil {
+			return e
+		}
+	}
 	keys := []string{}
 	for _, key := range a.keys {
 		keys = append(keys, key.String())
@@ -416,7 +506,11 @@ func (m *Manager) Detach(luid uint64) error {
 		m.asked = map[string]bool{}
 		m.session = map[string]Grant{}
 	}
-	return m.save()
+	if err := m.save(); err != nil {
+		return err
+	}
+	_ = m.refreshSSHPermit()
+	return nil
 }
 func (m *Manager) Decide(id, decision string, remember bool) error {
 	m.mu.Lock()
@@ -603,12 +697,51 @@ func (m *Manager) handle(e rawEvent) {
 			owned = true
 		}
 	}
+	sshDrop := m.sshBlockIDs[e.filter]
+	sshPath := ""
+	if m.conf.SSHLock != nil {
+		sshPath = m.conf.SSHLock.Path
+	}
 	m.mu.Unlock()
 	peer, _, _ := net.SplitHostPort(e.remote)
+	_, localPort, _ := net.SplitHostPort(e.local)
+	path := ""
+	if !sshDrop && (owned || peer == "10.6.9.2" || peer == "10.6.10.2" || peer == "10.6.9.3") {
+		path = devicePath(e.path)
+	}
+	sshMatched := isSSHLockDrop(sshDrop, owned, sshPath, path, e.protocol, localPort)
+	if e.protocol == "TCP" && localPort == "22" && peer == AppNetworkMacIP {
+		filterName := filterIdentity(m.engine, e.filter)
+		displayApp := path
+		if displayApp == "" {
+			displayApp = e.path
+		}
+		runes := []rune(displayApp)
+		m.mu.Lock()
+		m.lastSSHDrops = append(m.lastSSHDrops, map[string]any{
+			"filter_id":         e.filter,
+			"filter_name":       filterName,
+			"owned_filter":      owned,
+			"ssh_block_matched": sshDrop,
+			"path":              string(runes[:min(256, len(runes))]),
+			"remote":            e.remote,
+			"local":             e.local,
+			"direction":         e.direction,
+		})
+		if len(m.lastSSHDrops) > 8 {
+			m.lastSSHDrops = m.lastSSHDrops[len(m.lastSSHDrops)-8:]
+		}
+		m.mu.Unlock()
+	}
+	if sshMatched {
+		if peer == AppNetworkMacIP {
+			m.recordSSHPrompt(e.remote, e.local)
+		}
+		return
+	}
 	if !owned && peer != "10.6.9.2" && peer != "10.6.10.2" && peer != "10.6.9.3" {
 		return
 	}
-	path := devicePath(e.path)
 	m.mu.Lock()
 	core := false
 	for _, a := range m.links {
@@ -745,11 +878,15 @@ var callback = windows.NewCallback(func(context uintptr, event *netEvent) uintpt
 	if value, ok := callbacks.Load(context); ok && event != nil {
 		m := value.(*Manager)
 		native := event
-		if native.Type == 3 && native.Drop != nil && native.Header.Flags&0x20 != 0 {
+		if native.Type == 3 && native.Drop != nil {
 			h := native.Header
-			if h.App.Size >= 2 && h.App.Size <= 8192 && h.App.Size%2 == 0 && h.App.Data != nil {
-				u := unsafe.Slice((*uint16)(unsafe.Pointer(h.App.Data)), int(h.App.Size)/2)
-				path := windows.UTF16ToString(u)
+			hasApp := h.Flags&0x20 != 0 && h.App.Size >= 2 && h.App.Size <= 8192 && h.App.Size%2 == 0 && h.App.Data != nil
+			if hasApp || (h.Protocol == 6 && h.LocalPort == 22) {
+				path := ""
+				if hasApp {
+					u := unsafe.Slice((*uint16)(unsafe.Pointer(h.App.Data)), int(h.App.Size)/2)
+					path = windows.UTF16ToString(u)
+				}
 				direction := "outbound"
 				if native.Drop.Direction == 0x3900 {
 					direction = "inbound"
@@ -820,6 +957,9 @@ func RemoveAll(dir string) error {
 		return e
 	}
 	if e = m.recover(); e != nil {
+		return e
+	}
+	if e = m.DisableSSHLock(context.Background()); e != nil {
 		return e
 	}
 	return os.Remove(m.path)

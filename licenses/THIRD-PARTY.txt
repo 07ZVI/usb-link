@@ -1,7 +1,8 @@
 USB Link library and external-component notices
 
 Original USB Link code: GPL-3.0-only, with LICENSE-WINTUN-EXCEPTION.
-Go 1.26.0 and Go packages retain their original BSD/MIT license notices.
+Go and its dependencies retain their original license notices, including the
+Apache-2.0 licenses for gVisor and Google B-tree.
 Avalonia and the locked desktop libraries retain their original notices.
 See libraries.json for exact versions, sources and notice paths.
 

@@ -5,8 +5,46 @@ package ipadncm
 import (
 	"context"
 	"fmt"
+	"suhang/usbnet/internal/app/usbhost"
 	"sync"
+	"time"
 )
+
+func JoinIPadSharedHost(lease *usbhost.AttemptLease) error {
+	root, _ := lastAttemptIdentity.Load().(string)
+	return joinSharedHostWhileAttached(lease, root, onlyIPadIDs)
+}
+
+// Only used before any USB preparation starts. Mode changes on a running
+// attempt can remove the root temporarily and remain the bridge's concern.
+func joinSharedHostWhileAttached(lease *usbhost.AttemptLease, root string, filter func([]string) []string) error {
+	if root == "" {
+		return ErrSharedHostAttachmentChanged
+	}
+	ctx, stop := context.WithCancel(lease.Context())
+	observe := func(ctx context.Context) idlePresence {
+		ids, complete := idlePnPIDs(ctx)
+		_, p := idleUSBPresenceFromIDs(filter(ids), complete)
+		return p
+	}
+	done := make(chan bool, 1)
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		detached := waitForSharedHostDetach(ctx, root, ticker.C, observe)
+		if detached {
+			lease.Cancel()
+		}
+		done <- detached
+	}()
+	err := lease.Join()
+	stop()
+	if <-done || err == nil && sharedHostAttachmentChanged(root, observe(lease.Context())) {
+		lease.Cancel()
+		return ErrSharedHostAttachmentChanged
+	}
+	return err
+}
 
 type sharedHostJoinOwner struct {
 	ctx  context.Context

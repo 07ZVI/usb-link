@@ -6,34 +6,43 @@ namespace Suhang.Desktop.DiskUsage;
 
 internal sealed class DiskFilter
 {
-    readonly (Func<DiskNode,bool> Match,bool Aggregate)[] terms;
+    readonly (Func<DiskNode,bool> Match,bool Aggregate,Func<string,bool>? ExtMatch)[] terms;
     readonly ConditionalWeakTable<DiskNode,DiskFilterCache> cache=new();
-    DiskFilter((Func<DiskNode,bool>,bool)[] terms) => this.terms=terms;
+    DiskFilter((Func<DiskNode,bool>,bool,Func<string,bool>?)[] terms) => this.terms=terms;
+
+    static string ExtOf(DiskNode n) => n.Extension.Length > 0 ? n.Extension : Path.GetExtension(n.Name);
 
     internal static bool TryParse(string text,out DiskFilter? filter,out string? error) {
         filter=null;error=null;
         if(string.IsNullOrWhiteSpace(text))return true;
-        var terms=new List<(Func<DiskNode,bool>,bool)>();
+        var terms=new List<(Func<DiskNode,bool>,bool,Func<string,bool>?)>();
         var now=DateTime.UtcNow;
         foreach(var raw in text.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries).SelectMany(s=>s.Split(';',StringSplitOptions.RemoveEmptyEntries))) {
             var negate=raw.StartsWith('!');var body=negate?raw[1..]:raw;
             if(body.Length==0||body.StartsWith('!')) { error="無法解讀條件："+raw;return false; }
             var arms=body.Split('|');
             var predicates=new List<Func<DiskNode,bool>>();var aggregate=true;
+            var extArms=new List<Func<string,bool>>();var allExt=true;
             var categoryGroup=body.StartsWith("type:",StringComparison.OrdinalIgnoreCase);
+            var extGroup=body.StartsWith("ext:",StringComparison.OrdinalIgnoreCase);
             for(var i=0;i<arms.Length;i++) {
                 var arm=arms[i];
                 if(categoryGroup&&i>0&&!arm.Contains(':'))arm="type:"+arm;
-                if(!ParseTerm(arm,now,out var predicate,out var supported,out error))return false;
+                else if(extGroup&&i>0&&!arm.Contains(':'))arm="ext:"+arm;
+                if(!ParseTerm(arm,now,out var predicate,out var supported,out var extPred,out error))return false;
                 predicates.Add(predicate!);aggregate&=supported;
+                if(extPred!=null)extArms.Add(extPred);else allExt=false;
             }
-            terms.Add((file=>negate?!predicates.Any(p=>p(file)):predicates.Any(p=>p(file)),aggregate));
+            Func<string,bool>? combinedExt=allExt&&extArms.Count>0
+                ? ext => negate ? !extArms.Any(p => p(ext)) : extArms.Any(p => p(ext))
+                : null;
+            terms.Add((file=>negate?!predicates.Any(p=>p(file)):predicates.Any(p=>p(file)),aggregate,combinedExt));
         }
         if(terms.Count>0)filter=new(terms.ToArray());
         return true;
     }
-    static bool ParseTerm(string text,DateTime now,out Func<DiskNode,bool>? predicate,out bool aggregate,out string? error) {
-        predicate=null;aggregate=false;error=null;
+    static bool ParseTerm(string text,DateTime now,out Func<DiskNode,bool>? predicate,out bool aggregate,out Func<string,bool>? extPredicate,out string? error) {
+        predicate=null;aggregate=false;extPredicate=null;error=null;
         if(text.Length==0) { error="條件不可為空白";return false; }
         if(text[0] is '>' or '<' or '=') {
             var count=text.Length>1&&text[1]=='='?2:1;
@@ -58,6 +67,22 @@ internal sealed class DiskFilter
             }
             predicate=n=>n.Category==category;return true;
         }
+        if(text.StartsWith("ext:",StringComparison.OrdinalIgnoreCase)) {
+            var rawExt=text[4..].Trim();
+            if(rawExt.Length==0||rawExt.IndexOfAny(['*','?','/','\\'])>=0) {
+                error="無效副檔名："+rawExt;return false;
+            }
+            if(string.Equals(rawExt,"none",StringComparison.OrdinalIgnoreCase)) {
+                extPredicate=ext=>ext.Length==0;
+                predicate=n=>n.Kind==NodeKind.File&&ExtOf(n).Length==0;
+                return true;
+            }
+            var normalized=rawExt.StartsWith('.')?rawExt.ToLowerInvariant():"."+rawExt.ToLowerInvariant();
+            if(normalized.Length<2) { error="無效副檔名："+rawExt;return false; }
+            extPredicate=ext=>string.Equals(ext,normalized,StringComparison.OrdinalIgnoreCase);
+            predicate=n=>n.Kind==NodeKind.File&&string.Equals(ExtOf(n),normalized,StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
         if(text.Contains(':')) { error="無法解讀條件："+text;return false; }
         predicate=text.IndexOfAny(['*','?'])>=0?n=>FileSystemName.MatchesSimpleExpression(text,n.Name,true):
             n=>n.Name.Contains(text,StringComparison.OrdinalIgnoreCase);
@@ -76,6 +101,16 @@ internal sealed class DiskFilter
     internal bool Matches(DiskNode file) => file.Kind is NodeKind.File or NodeKind.Aggregate&&
         terms.All(t=>(file.Kind!=NodeKind.Aggregate||t.Aggregate)&&t.Match(file));
 
+    long AggregateMatchedBytes(DiskNode agg) {
+        if(agg.ExtensionStats is {Count:>0} stats && terms.All(t=>t.ExtMatch!=null)) {
+            long sum=0;
+            foreach(var (ext,s) in stats)
+                if(ext!="*" && terms.All(t=>t.ExtMatch!(ext))) sum+=s.Size;
+            return sum;
+        }
+        return Matches(agg)?agg.Size:0;
+    }
+
     internal long MatchedSize(DiskNode node) {
         lock(node.Gate) {
             var pending=new Stack<(DiskNode Node,bool Visited)>();pending.Push((node,false));
@@ -83,7 +118,8 @@ internal sealed class DiskFilter
                 var entry=cache.GetValue(item.Node,_=>new());
                 if(entry.Revision==item.Node.Revision)continue;
                 if(item.Node.Kind!=NodeKind.Directory) {
-                    entry.Size=Matches(item.Node)?item.Node.Size:0;entry.Revision=item.Node.Revision;continue;
+                    entry.Size=item.Node.Kind==NodeKind.Aggregate?AggregateMatchedBytes(item.Node):(Matches(item.Node)?item.Node.Size:0);
+                    entry.Revision=item.Node.Revision;continue;
                 }
                 if(!item.Visited) {
                     pending.Push((item.Node,true));

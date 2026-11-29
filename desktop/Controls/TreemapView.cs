@@ -25,12 +25,14 @@ internal sealed class TreemapView : Control
 
     public event Action<DiskNode?>? SelectionChanged;
     public event Action<DiskNode>? Opened;
+    public event Action<DiskNode>? CollectToggled;
+    public event Action<int>? DetailStepped;
     public event Action<DiskNode, Point>? MenuRequested;
     public event Action<DiskNode?, Point>? HoverChanged;
 
     /// False in smoke tests and previews that screenshot: cells jump straight to their place.
     internal static bool Animated = true;
-    const double Glide = 520, Fade = 320;
+    const double Glide = 500, Fade = 300;
     static readonly double Clock0 = Stopwatch.GetTimestamp();
     static double Now() => (Stopwatch.GetTimestamp() - Clock0) * 1000d / Stopwatch.Frequency;
 
@@ -49,11 +51,12 @@ internal sealed class TreemapView : Control
     /// Paths of folders being read right now; their outline pulses.
     public IReadOnlySet<string> Scanning { get => scanning; set { scanning = value; RequestFrame(); } }
     IReadOnlySet<string> scanning = new HashSet<string>();
-    public bool ColorByAge { get => byAge; set { byAge = value; RequestFrame(); } }
+    public bool ColorByAge { get => byAge; set { byAge = value; Relayout(false); } }
     /// Paths waiting in the 待清理 collector: drawn struck through with a red hatch until removed or recycled.
     public IReadOnlySet<string> Marked { get => marked; set { marked = value; RequestFrame(); } }
     IReadOnlySet<string> marked = new HashSet<string>();
     Color error; IBrush hatchMarked = Brushes.Transparent;
+    FormattedText? markedBadgeText;
     bool IsMarked(DiskNode n) { if (marked.Count == 0) return false; for (var x = n; x != null; x = x.Parent) if (marked.Contains(x.FullPath)) return true; return false; }
     /// Lights the item for `node` as if hovered, so the inspector's list can point into the map.
     public void Highlight(DiskNode? node) { hover = node == null ? null : order.FirstOrDefault(i => i.Cell.Node.FullPath == node.FullPath && !i.Cell.HasHeader) ?? order.FirstOrDefault(i => i.Cell.Node.FullPath == node?.FullPath); RequestFrame(); }
@@ -68,7 +71,7 @@ internal sealed class TreemapView : Control
     readonly Color[] category = new Color[10];
     readonly Dictionary<Color, IBrush> gradients = new();
     IBrush hatchLight = Brushes.Transparent, hatchFree = Brushes.Transparent;
-    Typeface regular, semibold;
+    Typeface regular, semibold, bold;
 
     public TreemapView()
     {
@@ -104,9 +107,12 @@ internal sealed class TreemapView : Control
         for (var i = 0; i < category.Length; i++) category[i] = C("Cat" + (FileCategory)i);
         gradients.Clear();
         hatchLight = Hatch(A(ink, .065)); hatchFree = Hatch(A(ink, .07));
-        error = C("Error"); hatchMarked = Hatch(A(error, .55));
+        error = C("Error"); hatchMarked = Hatch(A(error, .52));
         var family = new FontFamily(Palette.FontStack);
-        regular = new Typeface(family); semibold = new Typeface(family, FontStyle.Normal, FontWeight.SemiBold);
+        regular = new Typeface(family);
+        semibold = new Typeface(family, FontStyle.Normal, FontWeight.SemiBold);
+        bold = new Typeface(family, FontStyle.Normal, FontWeight.Bold);
+        markedBadgeText = new FormattedText("待清理", CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, semibold, 10, Brushes.White);
         themeReady = true;
     }
 
@@ -130,7 +136,7 @@ internal sealed class TreemapView : Control
         if (!gradients.TryGetValue(c, out var brush))
             gradients[c] = brush = new LinearGradientBrush {
                 StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative), EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
-                GradientStops = { new GradientStop(Over(Colors.White, c, .05), 0), new GradientStop(Over(Colors.Black, c, .08), 1) } };
+                GradientStops = { new GradientStop(Over(Colors.White, c, .08), 0), new GradientStop(c, .45), new GradientStop(Over(Colors.Black, c, .11), 1) } };
         return brush;
     }
 
@@ -180,35 +186,31 @@ internal sealed class TreemapView : Control
         var name = DiskText.Name(n);
         if (cell.HasHeader)
         {
-            item.Right = Text(DiskText.Size(n.Size), 10.5, regular, muted, 90);
-            var room = w - 26 - item.Right.Width;
-            // Too narrow for a name: keep the size alone rather than an ellipsis that collides with it.
-            item.Title = room >= 22 ? Text(name, 11.5, semibold, ink, room) : null;
-            if (item.Title == null && w - 24 < item.Right.Width) item.Right = null;
+            item.Right = Text(DiskText.Size(n.Size), 10.5, regular, muted, 92);
+            // Leave a clean 12-pt cushion between the folder name and right-aligned size so they never collide.
+            var room = w - 38 - item.Right.Width;
+            item.Title = room >= 26 ? Text(name, 11.5, semibold, ink, room) : null;
+            if (item.Title == null && w - 28 < item.Right.Width) item.Right = null;
         }
-        else if (w >= 40 && h >= 18)
+        else if (w >= 42 && h >= 18)
         {
             var onFill = n.Kind is NodeKind.File or NodeKind.Directory;
             var fill = onFill ? FillColor(n) : surface;
-            // Light fills (honey, sand) take espresso text; deeper ones take white, so every tile stays legible.
-            var dark = onFill && Luma(fill) > .6;
-            var main = !onFill ? muted : dark ? Color.FromRgb(0x2B, 0x21, 0x16) : Colors.White;
-            var soft = !onFill ? muted : A(main, dark ? .68 : .82);
+            var dark = onFill && Luma(fill) > .60;
+            var main = !onFill ? muted : dark ? Color.FromRgb(0x24, 0x1C, 0x13) : Colors.White;
+            var soft = !onFill ? muted : A(main, dark ? .72 : .85);
             var size = DiskText.Size(n.Size);
             var pct = n.Kind != NodeKind.FreeSpace && root is { Size: > 0 } ? DiskText.Percent(n.Size, root.Size) : "";
-            if (w >= 120 && h >= 84)
+            if (w >= 118 && h >= 82)
             {
-                // A big tile reads like a storage card: the size as its number, the name and share under it,
-                // anchored to the bottom-left corner so the label never floats in an empty block.
                 item.Big = true;
-                item.Detail = Text(size, Math.Clamp(Math.Min(w / 7, h / 4), 15, 26), semibold, main, w - 20);
-                item.Title = Text(pct == "" ? name : name + "  ·  " + pct, 12, regular, soft, w - 20);
+                item.Detail = Text(size, Math.Clamp(Math.Min(w / 6.8, h / 4.0), 15, 26), bold, main, w - 20);
+                item.Title = Text(pct == "" ? name : name + "  ·  " + pct, 12, semibold, soft, w - 20);
             }
             else
             {
-                // Like SpaceSniffer, every tile that can hold a word is named; the size joins once there is a second line.
-                item.Title = Text(name, h < 30 ? 11 : 12, semibold, main, w - 12);
-                if (h >= 32) item.Detail = Text(size + (h >= 62 && pct != "" ? " · " + pct : ""), 11, regular, soft, w - 12);
+                item.Title = Text(name, h < 30 ? 11 : 12, semibold, main, w - 14);
+                if (h >= 34) item.Detail = Text(size + (h >= 60 && pct != "" ? " · " + pct : ""), 11, regular, soft, w - 14);
             }
         }
     }
@@ -217,13 +219,30 @@ internal sealed class TreemapView : Control
     Color FillColor(DiskNode n)
     {
         var c = byAge ? AgeColor(n) : CategoryColor(n);
-        return n.Kind == NodeKind.Directory ? Over(c, surface, .72) : c;
+        return n.Kind == NodeKind.Directory ? Over(c, surface, .74) : c;
     }
 
     void RequestFrame()
     {
-        if (frameQueued || TopLevel.GetTopLevel(this) is not { } top) { if (!frameQueued) InvalidateVisual(); return; }
+        if (frameQueued || !Animated || TopLevel.GetTopLevel(this) is not { } top)
+        {
+            if (!Animated) SyncImmediate();
+            if (!frameQueued) InvalidateVisual();
+            return;
+        }
         frameQueued = true; top.RequestAnimationFrame(_ => Frame());
+    }
+
+    void SyncImmediate()
+    {
+        foreach (var i in order)
+        {
+            i.Current = i.To;
+            i.Appear = 1;
+            i.Hover = ReferenceEquals(i, hover) ? 1 : 0;
+            i.Dim = dimmed is { } f && Dimmable(i) && f(i.Cell.Node) ? 1 : 0;
+        }
+        ghosts.Clear();
     }
 
     void Frame()
@@ -267,11 +286,11 @@ internal sealed class TreemapView : Control
         var opacity = item.Appear * (1 - item.Dim * .84);
         if (opacity < .01) return;
         var node = item.Cell.Node; var radius = Math.Min(8, Math.Min(rect.Width, rect.Height) / 3);
-        if (node.Kind == NodeKind.Directory && !item.Cell.IsLeaf && !item.Cell.HasHeader) return; // folder drawn as its only child
-        var rounded = new RoundedRect(rect, radius);
+        if (node.Kind == NodeKind.Directory && !item.Cell.IsLeaf && !item.Cell.HasHeader) return;
         using var _ = cx.PushOpacity(opacity);
         var isSelected = selectedKey != null && node.FullPath == selectedKey;
         var pulse = scanning.Count > 0 && item.Cell.HasHeader && scanning.Contains(node.FullPath) ? .5 + .5 * Math.Sin(Now() / 260) : 0;
+        var markedItem = IsMarked(node) && node.Kind is NodeKind.File or NodeKind.Directory;
 
         switch (node.Kind)
         {
@@ -280,39 +299,67 @@ internal sealed class TreemapView : Control
                 cx.DrawRectangle(hatchFree, null, rect.Deflate(1), radius, radius);
                 break;
             case NodeKind.Aggregate:
-                // Items too small to draw: SpaceSniffer leaves them as the folder's own ground. A flat, quiet tile keeps
-                // the space honest without a stripe pattern competing with real files.
-                cx.DrawRectangle(new SolidColorBrush(A(ink, .045)), null, rect, radius, radius);
+                cx.DrawRectangle(new SolidColorBrush(A(ink, .05)), new Pen(new SolidColorBrush(A(ink, .08)), 1), rect, radius, radius);
                 break;
             default:
                 var c = byAge ? AgeColor(node) : CategoryColor(node);
                 if (item.Cell.HasHeader)
                 {
-                    var tint = byAge ? Over(ink, surface, .06) : Over(c, surface, .15);
-                    var rim = byAge ? strokeStrong : A(c, .38);
+                    var tint = byAge ? Over(ink, surface, .06) : Over(c, surface, .14);
+                    var rim = byAge ? strokeStrong : A(c, .40);
                     cx.DrawRectangle(new SolidColorBrush(tint), new Pen(new SolidColorBrush(rim), 1), rect, radius, radius);
-                    cx.DrawRectangle(new SolidColorBrush(c), null, new Rect(rect.X + 7, rect.Y + 5, 8, 8), 3, 3);
+                    if (item.Title != null || item.Right != null)
+                        cx.DrawRectangle(new SolidColorBrush(c), null, new Rect(rect.X + 7, rect.Y + 5, 7, 7), 2.5, 2.5);
                 }
                 else
                 {
                     var fill = FillColor(node);
                     cx.DrawRectangle(byAge ? new SolidColorBrush(fill) : Gradient(fill), null, rect, radius, radius);
+                    // Crisp inner highlight bevel makes cushioned tiles read cleanly even when same-category siblings touch.
+                    if (rect.Width >= 14 && rect.Height >= 14)
+                        cx.DrawRectangle(null, new Pen(new SolidColorBrush(A(Colors.White, Luma(surface) > .5 ? .24 : .14)), 1), rect.Deflate(.5), Math.Max(1, radius - .5), Math.Max(1, radius - .5));
                 }
                 break;
         }
 
-        if (IsMarked(node) && node.Kind is NodeKind.File or NodeKind.Directory)
+        if (markedItem)
         {
-            cx.DrawRectangle(new SolidColorBrush(A(surface, .45)), null, rect, radius, radius);
-            cx.DrawRectangle(hatchMarked, new Pen(new SolidColorBrush(error), 1.5), rect.Deflate(.75), radius, radius);
+            var directlyMarked = marked.Contains(node.FullPath);
+            cx.DrawRectangle(new SolidColorBrush(A(surface, .42)), null, rect, radius, radius);
+            cx.DrawRectangle(hatchMarked, new Pen(new SolidColorBrush(error), directlyMarked ? 1.6 : 1.0), rect.Deflate(.75), radius, radius);
+            if (directlyMarked && !item.Cell.HasHeader && markedBadgeText is { } badge &&
+                (item.Big || rect.Width >= 76 && rect.Height >= 56))
+            {
+                var bw = badge.Width + 12; var bh = badge.Height + 4;
+                var bx = rect.Right - bw - 7;
+                // Big tiles anchor text bottom-left (so top-right is open); compact tiles anchor text top-left (so bottom-right is open).
+                var by = item.Big ? rect.Y + 6 : rect.Bottom - bh - 6;
+                cx.DrawRectangle(new SolidColorBrush(error), null, new Rect(bx, by, bw, bh), bh / 2, bh / 2);
+                cx.DrawText(badge, new Point(bx + 6, by + 2));
+            }
+            else if (directlyMarked && item.Cell.HasHeader && markedBadgeText is { } hBadge && rect.Width >= 145)
+            {
+                var bw = hBadge.Width + 10; var bh = hBadge.Height + 2;
+                var rightW = item.Right?.Width ?? 0;
+                var bx = rect.Right - rightW - bw - 14;
+                var by = rect.Y + 1.5;
+                cx.DrawRectangle(new SolidColorBrush(error), null, new Rect(bx, by, bw, bh), bh / 2, bh / 2);
+                cx.DrawText(hBadge, new Point(bx + 5, by + 1));
+            }
         }
         if (item.Hover > .01)
         {
-            if (!item.Cell.HasHeader && node.Kind != NodeKind.FreeSpace) cx.DrawRectangle(new SolidColorBrush(A(Colors.White, .15 * item.Hover)), null, rect, radius, radius);
-            cx.DrawRectangle(null, new Pen(new SolidColorBrush(A(accent, item.Hover)), 2), rect.Deflate(1), radius, radius);
+            if (!item.Cell.HasHeader && node.Kind != NodeKind.FreeSpace)
+                cx.DrawRectangle(new SolidColorBrush(A(Colors.White, .16 * item.Hover)), null, rect, radius, radius);
+            cx.DrawRectangle(null, new Pen(new SolidColorBrush(A(Colors.White, .85 * item.Hover)), 2.2), rect.Deflate(1), radius, radius);
         }
         if (pulse > 0) cx.DrawRectangle(null, new Pen(new SolidColorBrush(A(accent, .25 + .6 * pulse)), 1.5), rect, radius, radius);
-        if (isSelected) cx.DrawRectangle(null, new Pen(new SolidColorBrush(accent), 2), rect.Deflate(1), radius, radius);
+        if (isSelected)
+        {
+            // High-contrast dual ring so the selected folder or file stands out on any warm hue.
+            cx.DrawRectangle(null, new Pen(new SolidColorBrush(Colors.White), 3.4), rect.Deflate(1.2), Math.Max(1, radius - 1), Math.Max(1, radius - 1));
+            cx.DrawRectangle(null, new Pen(new SolidColorBrush(accent), 2.0), rect.Deflate(.5), radius, radius);
+        }
 
         if (item.Title is { } title && !item.Gone && !(node.Kind == NodeKind.Aggregate && rect.Width * rect.Height < 9000))
         {
@@ -324,14 +371,14 @@ internal sealed class TreemapView : Control
                 cx.DrawText(title, new Point(rect.X + pad, nameY));
                 return;
             }
-            var origin = item.Cell.HasHeader ? new Point(rect.X + 20, rect.Y + 1) : new Point(rect.X + 7, rect.Y + 6);
-            if (item.Cell.HasHeader || rect.Width >= 40 && rect.Height >= 18) cx.DrawText(title, origin.Y + title.Height > rect.Bottom - 2 ? new Point(origin.X, rect.Y + (rect.Height - title.Height) / 2) : origin);
-            if (item.Detail is { } detail && !item.Cell.HasHeader) cx.DrawText(detail, new Point(rect.X + 7, rect.Y + 6 + 16));
+            var origin = item.Cell.HasHeader ? new Point(rect.X + 19, rect.Y + 1) : new Point(rect.X + 8, rect.Y + 6);
+            if (item.Cell.HasHeader || rect.Width >= 42 && rect.Height >= 18) cx.DrawText(title, origin.Y + title.Height > rect.Bottom - 2 ? new Point(origin.X, rect.Y + (rect.Height - title.Height) / 2) : origin);
+            if (item.Detail is { } detail && !item.Cell.HasHeader) cx.DrawText(detail, new Point(rect.X + 8, rect.Y + 6 + 16));
         }
         if (item.Right is { } right && !item.Gone) cx.DrawText(right, new Point(rect.Right - 7 - right.Width, rect.Y + 2));
     }
 
-    // ---------- pointer ----------
+    // ---------- pointer & wheel ----------
 
     Item? Hit(Point p)
     {
@@ -345,7 +392,7 @@ internal sealed class TreemapView : Control
         var p = e.GetPosition(this); var hit = Hit(p);
         if (!ReferenceEquals(hit, hover)) { hover = hit; RequestFrame(); }
         HoverChanged?.Invoke(hit?.Cell.Node, p);
-        Cursor = hit is { Cell.Node.Kind: NodeKind.Directory } ? new Cursor(StandardCursorType.Hand) : new Cursor(StandardCursorType.Arrow);
+        Cursor = hit is { Cell.Node.Kind: NodeKind.Directory or NodeKind.File } ? new Cursor(StandardCursorType.Hand) : new Cursor(StandardCursorType.Arrow);
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
@@ -353,6 +400,16 @@ internal sealed class TreemapView : Control
         base.OnPointerExited(e);
         if (hover != null) { hover = null; RequestFrame(); }
         HoverChanged?.Invoke(null, default);
+    }
+
+    protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
+    {
+        base.OnPointerWheelChanged(e);
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && Math.Abs(e.Delta.Y) > .01)
+        {
+            DetailStepped?.Invoke(e.Delta.Y > 0 ? 1 : -1);
+            e.Handled = true;
+        }
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -366,12 +423,16 @@ internal sealed class TreemapView : Control
             e.Handled = true; return;
         }
         if (!point.Properties.IsLeftButtonPressed) return;
+        if (hit is { Kind: NodeKind.File or NodeKind.Directory } && !ReferenceEquals(hit, root))
+        {
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Control)) { CollectToggled?.Invoke(hit); e.Handled = true; return; }
+            if (e.KeyModifiers.HasFlag(KeyModifiers.Alt) || e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { Select(hit); e.Handled = true; return; }
+        }
         // A folder (its header, or a folder tile) zooms in on one click; a file is selected for the inspector.
         if (hit is { Kind: NodeKind.Directory } && !ReferenceEquals(hit, root)) { Opened?.Invoke(hit); e.Handled = true; return; }
         // The current folder is the page itself (the inspector already shows it); clicking its ground clears the selection.
         Select(ReferenceEquals(hit, root) || hit is { Kind: NodeKind.Aggregate or NodeKind.FreeSpace } ? null : hit);
     }
-
 }
 
 /// Shared number and name formatting for the disk views (1 KB = 1024 B, as in the task manager).

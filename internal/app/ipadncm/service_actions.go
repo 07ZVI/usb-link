@@ -29,8 +29,16 @@ func localControlFailureEvent(action, id string) (localControlFailure, bool) {
 	return localControlFailure{"local-control-result", action, id, "CORE_UI_ACTION_FAILED"}, true
 }
 
+func appNetworkDesktopAction(action string) bool {
+	switch action {
+	case "app-network-refresh", "app-network-apply", "app-network-clear", "app-network-probe":
+		return true
+	}
+	return false
+}
+
 func serviceAdditionalAction(action string) bool {
-	if opensshDesktopAction(action) {
+	if opensshDesktopAction(action) || appNetworkDesktopAction(action) || vpnDesktopAction(action) {
 		return true
 	}
 	// Exact existing command names only; no shell/SCM/filename endpoint.
@@ -40,6 +48,14 @@ func serviceAdditionalAction(action string) bool {
 	case "photo-isolation-on", "photo-isolation-off", "photo-policy-on", "photo-policy-off", "ncm-direct-on", "ncm-direct-off", "amds-hold-on", "amds-hold-off", "mac-mtu-cap-auto", "mac-mtu-cap-9000", "mac-mtu-cap-1500":
 		return buildinfo.LocalRemote && buildinfo.LocalDiagnostics == "true"
 	case "share-folders-refresh", "share-folder-add", "share-folder-remove", "native-smb-access-save", "native-smb-acl-forget", "native-smb-release", "native-smb-account-read", "native-smb-account-save", "native-smb-account-create", "native-smb-account-reset", "native-smb-account-rename", "native-smb-guest-on", "native-smb-guest-off", "native-smb-repair", "native-smb-retry", "gateway-refresh", "gateway-decide", "gateway-forget":
+		return true
+	}
+	return false
+}
+
+func vpnDesktopAction(action string) bool {
+	switch action {
+	case "vpn-refresh", "vpn-apply", "vpn-clear", "vpn-decide", "vpn-probe", "vpn-password-read":
 		return true
 	}
 	return false

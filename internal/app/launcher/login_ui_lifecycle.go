@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"time"
+
+	"suhang/usbnet/internal/contracts/coreipc"
 )
 
 // Registration precedes creating either a renderer or a tray. Missing or
@@ -20,6 +24,56 @@ func loginUIAdmission(data []byte) (admitted, confirmed bool) {
 		return false, false
 	}
 	return *result.Admitted, true
+}
+
+func registerLoginUI(ctx context.Context, delay time.Duration, call func(context.Context) (json.RawMessage, error)) (bool, error) {
+	for ctx.Err() == nil {
+		b, err := call(ctx)
+		if err == nil {
+			admitted, confirmed := loginUIAdmission(b)
+			if !confirmed {
+				return false, fmt.Errorf("CORE_UI_REGISTRATION_UNCONFIRMED")
+			}
+			return admitted, nil
+		}
+		if !retryLoginUIRegistration(err) {
+			return false, err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, err
+		case <-timer.C:
+		}
+		if ctx.Err() != nil {
+			return false, err
+		}
+	}
+	return false, ctx.Err()
+}
+
+func retryLoginUIRegistration(err error) bool {
+	if err.Error() == "CORE_INITIALIZING" {
+		return true
+	}
+	var failure *coreipc.CallError
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Code {
+	case "CORE_IPC_PIPE_ABSENT", "CORE_IPC_BUSY_TIMEOUT", "CORE_IPC_WRITE_TIMEOUT", "CORE_IPC_READ_TIMEOUT", "CORE_IPC_ACK_TIMEOUT":
+		return true
+	}
+	// A reply can drop after the core admitted this PID. Registration is
+	// idempotent for that same verified UI; never retry a rejected server proof.
+	if failure.Win32 == 109 || failure.Win32 == 232 || failure.Win32 == 233 {
+		switch failure.Stage {
+		case "connect", "write", "read", "ack":
+			return true
+		}
+	}
+	return false
 }
 
 // Both registration and snapshot failures preserve the verified installer

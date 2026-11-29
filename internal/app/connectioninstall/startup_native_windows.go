@@ -304,7 +304,9 @@ func runNativeStartupTask(ctx context.Context, mode, path, name, sid, xmlText st
 			v.Clear()
 			return e
 		}
-		if mode == "ON" {
+		// Updating an already-correct task can reset a logon trigger while it
+		// is waiting for its delay. Keep a verified task registered as-is.
+		if mode == "ON" && !currentStartupTask(tasks, name, path) {
 			result.Phase = "REGISTER"
 			result.Operation = "VALIDATE_XML"
 			if e = register(1); e != nil {
@@ -369,7 +371,7 @@ func runNativeStartupTask(ctx context.Context, mode, path, name, sid, xmlText st
 		for _, t := range final {
 			result.Enabled = result.Enabled || t.Enabled
 		}
-		if mode == "ON" && (len(final) != 1 || final[0].Name != name || !final[0].Enabled || !strings.EqualFold(filepath.Clean(final[0].Command), filepath.Clean(path))) {
+		if mode == "ON" && !currentStartupTask(final, name, path) {
 			return errors.New("STARTUP_READBACK_CHANGED")
 		}
 		if mode == "OFF" && len(final) != 0 {

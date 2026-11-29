@@ -262,7 +262,7 @@ func shadowLegacySpecs(s FirewallShadowScope, alias string) []shadowSpec {
 			namePorts += ",47775"
 		}
 		add("USB Link USB services", serviceGroup, serviceMarker, s.Executable, "", "10.6.9.1", peer, namePorts, "", 6)
-		add("USB Link USB services", serviceGroup, serviceMarker, "System", "LanmanServer", "10.6.9.1", peer, "445", "", 6)
+		add("USB Link USB services", serviceGroup, serviceMarker, "System", "", "10.6.9.1", peer, "445", "", 6)
 		_ = host
 	}
 	switch s.Role {

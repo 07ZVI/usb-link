@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 )
 
@@ -59,6 +60,11 @@ type nativeStartupTask struct {
 	Enabled                  bool
 	TriggerObservation       *NativeStartupTriggerObservation
 	InspectionProblem        string
+}
+
+func currentStartupTask(tasks []nativeStartupTask, name, path string) bool {
+	return len(tasks) == 1 && tasks[0].Name == name && tasks[0].Enabled &&
+		strings.EqualFold(filepath.Clean(tasks[0].Command), filepath.Clean(path))
 }
 
 // Fixed sanitized observation only. The producer attaches it after description,

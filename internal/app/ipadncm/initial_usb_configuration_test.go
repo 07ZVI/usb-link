@@ -14,7 +14,7 @@ func TestInitialConfigurationWaitOnlyVerifiesOnceAfterCachedReady(t *testing.T) 
 		reads++
 		if reads < 3 {
 			notices <- struct{}{}
-			return "INITIAL_CONFIGURATION_ZERO"
+			return initialConfigurationPending
 		}
 		return "INITIAL_CONFIGURATION_CACHE_READY"
 	}, func() bool { proofs++; return true })
@@ -49,7 +49,7 @@ func TestInitialConfigurationWaitCancellationTimeoutAndClosedNotification(t *tes
 	}
 	closed := make(chan struct{})
 	close(closed)
-	got = awaitInitialUSBConfiguration(context.Background(), closed, 10*time.Millisecond, time.Millisecond, func(context.Context) string { return "INITIAL_CONFIGURATION_ZERO" }, func() bool { proofs++; return true })
+	got = awaitInitialUSBConfiguration(context.Background(), closed, 10*time.Millisecond, time.Millisecond, func(context.Context) string { return initialConfigurationPending }, func() bool { proofs++; return true })
 	if got != "INITIAL_CONFIGURATION_TIMEOUT" || proofs != 0 {
 		t.Fatal(got, proofs)
 	}

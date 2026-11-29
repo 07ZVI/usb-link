@@ -89,12 +89,16 @@ func (p *WindowsPlatform) tree(a Asset, root string) string {
 	return filepath.Join(root, a.ID+"-"+a.Version)
 }
 func (p *WindowsPlatform) validTree(a Asset, dir string) bool {
-	if p.Safe != nil && p.Safe(dir) != nil {
+	receipt := filepath.Join(dir, "dependency-files.json")
+	if p.Safe != nil && p.Safe(receipt) != nil {
 		return false
 	}
-	b, e := os.ReadFile(filepath.Join(dir, "dependency-files.json"))
+	b, e := os.ReadFile(receipt)
 	var m treeReceipt
 	if e != nil || len(b) > 2<<20 || json.Unmarshal(b, &m) != nil || m.Digest != a.Digest || len(m.Files) == 0 {
+		return false
+	}
+	if a.ID == "dotnet" && !hasDotnetRuntimeFiles(a.Version, m.Files) {
 		return false
 	}
 	for name, want := range m.Files {
@@ -250,7 +254,7 @@ func (p *WindowsPlatform) Install(ctx context.Context, a Asset, archive, root st
 	}
 	dir := p.tree(a, root)
 	if _, e := os.Lstat(dir); e == nil {
-		return "", errors.New("DEPENDENCY_EXISTING_TREE_UNVERIFIED")
+		return "", errDependencyTreeUnverified
 	}
 	stage, e := os.MkdirTemp(root, "extract-")
 	if e != nil {
@@ -357,6 +361,10 @@ var dependencyProcessLock assetWork
 
 func Ensure(ctx context.Context, id string) (string, error) { return ensureWithRetry(ctx, id, false) }
 func Retry(ctx context.Context, id string) (string, error)  { return ensureWithRetry(ctx, id, true) }
+
+func PrepareForSetup(ctx context.Context, id string) (string, error) {
+	return prepareSetupDependency(ctx, id, Ensure, Retry)
+}
 func ensureWithRetry(ctx context.Context, id string, retry bool) (string, error) {
 	a, e := Lookup(id)
 	if e != nil {

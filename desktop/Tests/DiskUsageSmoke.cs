@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using SkiaSharp;
 using Suhang.Desktop.DiskUsage;
 
 namespace Suhang.Desktop;
@@ -32,6 +33,13 @@ internal static class DiskUsageSmoke
         Check(tree.Root.Children.Count(n=>n.Kind==NodeKind.File)==3,"top files retained");
         var folded=tree.Root.Children.Single(n=>n.Kind==NodeKind.Aggregate);
         Check(folded.FileCount==61&&folded.Size==Enumerable.Range(0,61).Sum(),"folded totals");
+        var extSummary=ExtensionSummary.Build(tree.Root);
+        Check(extSummary.Sum(e=>e.Size)==expected&&extSummary.Sum(e=>e.FileCount)==66,"extension summary exact bytes and file counts across folded files");
+        Check(extSummary.Single(e=>e.Extension==".mp4") is {Size:4097,FileCount:1,Category:FileCategory.Video}&&
+              extSummary.Single(e=>e.Extension==".txt") is {FileCount:64} txtStat&&txtStat.Size==Enumerable.Range(0,64).Sum()&&
+              extSummary.Single(e=>e.Extension=="") is {DisplayName:"無副檔名",Size:0,FileCount:1},"extension breakdown includes folded and extensionless files");
+        Check(DiskFilter.TryParse("ext:.txt",out var txtFilter,out _)&&txtFilter!.MatchedSize(tree.Root)==Enumerable.Range(0,64).Sum(),"ext filter penetrates folded ExtensionStats");
+        Check(DiskFilter.TryParse("ext:none",out var noneFilter,out _)&&noneFilter!.Matches(tree.Find(Path.Combine(nested,"empty"))!),"ext:none matches extensionless file");
         Check(tree.Root.Children.Where(n=>n.Kind==NodeKind.File).Select(n=>n.Size).SequenceEqual(new long[] {63,62,61}),"largest top files");
         var floor=await new DiskScanner(root,new(SmallFileFloor:32,TopFilesPerDirectory:0,UseAllocatedSize:false)).ScanAsync(null,CancellationToken.None);
         Check(floor.Root.Children.Count(n=>n.Kind==NodeKind.File)==32&&floor.Root.Size==expected,"floor retention without top files");Exact(floor.Root);
@@ -66,6 +74,7 @@ internal static class DiskUsageSmoke
         }
         await CancellationAndSnapshots(temporary);
         Filters();Layouts();Sunbursts();Actions(root,temporary);
+        await DuplicateImages(temporary);
         Check(DriveCatalog.List()!=null,"drive catalog never throws");
         try { _=new DiskScanner(Path.Combine(root,"missing"));throw new InvalidOperationException("missing root accepted"); }
         catch(ArgumentException) { }
@@ -241,6 +250,52 @@ internal static class DiskUsageSmoke
             node.DirectoryCount+=child.DirectoryCount+(child.Kind==NodeKind.Directory?1:0);
         }
         children.Sort(DiskOrder.Instance);node.Children=children;return node;
+    }
+    static async Task DuplicateImages(string temporary) {
+        var photoRoot=Path.Combine(temporary,"photos");Directory.CreateDirectory(photoRoot);
+        var masterDir=Path.Combine(photoRoot,"Archive");Directory.CreateDirectory(masterDir);
+        var exportDir=Path.Combine(photoRoot,"Downloads");Directory.CreateDirectory(exportDir);
+        void MakePic(string path,int w,int h,bool sunset,SKEncodedImageFormat fmt,int q) {
+            using var bmp=new SKBitmap(w,h,SKColorType.Rgba8888,SKAlphaType.Premul);
+            using var cv=new SKCanvas(bmp);
+            if(sunset) {
+                using var sh=new SKPaint {Shader=SKShader.CreateLinearGradient(new(0,0),new(0,h),new[] {new SKColor(40,55,120),new SKColor(235,140,80)},null,SKShaderTileMode.Clamp)};
+                cv.DrawRect(0,0,w,h,sh);
+                using var sun=new SKPaint {Color=new SKColor(255,235,160),IsAntialias=true};
+                cv.DrawCircle(w*0.65f,h*0.35f,Math.Min(w,h)*0.15f,sun);
+            } else {
+                cv.Clear(new SKColor(25,45,65));
+                using var box=new SKPaint {Color=new SKColor(90,210,170),IsStroke=true,StrokeWidth=6};
+                cv.DrawRect(w*0.2f,h*0.2f,w*0.6f,h*0.6f,box);
+            }
+            using var img=SKImage.FromBitmap(bmp);using var enc=img.Encode(fmt,q);using var fs=File.Create(path);enc.SaveTo(fs);
+        }
+        var masterPng=Path.Combine(masterDir,"sunset_master.png");
+        var exactCopy=Path.Combine(exportDir,"sunset_master - Copy.png");
+        var resizedJpg=Path.Combine(exportDir,"sunset_web.jpg");
+        var distinctPng=Path.Combine(masterDir,"blueprint.png");
+        MakePic(masterPng,640,400,true,SKEncodedImageFormat.Png,100);
+        File.Copy(masterPng,exactCopy,true);
+        MakePic(resizedJpg,320,200,true,SKEncodedImageFormat.Jpeg,82);
+        MakePic(distinctPng,640,400,false,SKEncodedImageFormat.Png,100);
+
+        var entries=await DuplicateImageScanner.ScanDirectoryAsync(photoRoot);
+        Check(entries.Count==4&&entries.All(e=>e.VisualValid&&e.Width>0&&e.Height>0),"duplicate scanner decoded all 4 images");
+        var exactGroups=DuplicateImageScanner.GroupImages(entries,DuplicateSimilarityMode.ExactOnly);
+        Check(exactGroups.Count==1&&exactGroups[0].IsExact&&exactGroups[0].Items.Count==2,"exact mode groups only byte-identical pair");
+        var simGroups=DuplicateImageScanner.GroupImages(entries,DuplicateSimilarityMode.HighSimilarity);
+        Check(simGroups.Count==1&&simGroups[0].Items.Count==3&&!simGroups[0].Items.Any(i=>i.FullPath==distinctPng),"high similarity groups master + copy + resized jpg without false positive");
+        Check(simGroups[0].BestQualityItem.FullPath==masterPng,"best quality prefers archive lossless high-res master over copy and resized jpg");
+        var smart=DuplicateImageScanner.ApplySmartSelection(simGroups,SmartKeepRule.BestQuality);
+        Check(smart.Count==2&&!smart.Contains(masterPng)&&smart.Contains(exactCopy)&&smart.Contains(resizedJpg),"smart select keeps master and marks both redundant copies");
+        var prot=DuplicateImageScanner.ApplySmartSelection(simGroups,SmartKeepRule.BestQuality,new HashSet<string> {exportDir});
+        Check(prot.Count==0,"protected directory prevents checking files inside reference folder");
+        var scannedCopy=entries.Single(e=>e.FullPath==exactCopy);
+        Check(FileActions.MatchesScannedImage(scannedCopy,photoRoot),"unchanged duplicate matches scan before recycle");
+        File.AppendAllText(exactCopy,"changed after scan");
+        Check(!FileActions.MatchesScannedImage(scannedCopy,photoRoot),"changed duplicate is rejected before recycle");
+        File.Delete(masterPng);
+        Check(!FileActions.MatchesScannedImage(simGroups[0].BestQualityItem,photoRoot),"missing keeper is rejected before recycle");
     }
     static void Actions(string root,string temporary) {
         foreach(var action in new Func<string,string,ActionResult>[] {FileActions.Open,FileActions.Reveal,FileActions.MoveToRecycleBin}) {

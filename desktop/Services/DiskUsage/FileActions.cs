@@ -8,6 +8,18 @@ internal static class FileActions
     internal static ActionResult Open(string path,string scanRoot) => Act(path,scanRoot,true,false);
     internal static ActionResult MoveToRecycleBin(string path,string scanRoot) => Act(path,scanRoot,false,true);
 
+    internal static bool MatchesScannedImage(ImageEntry image, string scanRoot)
+    {
+        if (Validate(image.FullPath, scanRoot, out var canonical) != null) return false;
+        try
+        {
+            var file = new FileInfo(DiskPaths.Native(canonical));
+            return file.Exists && file.Length == image.Size && file.LastWriteTimeUtc == image.LastWriteUtc;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
     static ActionResult Act(string path,string scanRoot,bool open,bool recycle) {
         var rejection=Validate(path,scanRoot,out var canonical);
         if(rejection!=null)return rejection;

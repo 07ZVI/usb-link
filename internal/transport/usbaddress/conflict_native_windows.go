@@ -42,7 +42,16 @@ func VerifyNoForeignSubnet(index uint32, guid string, proofs []InterfaceProof) e
 		if addr.Family != windows.AF_INET || next.Family != windows.AF_INET || v.DestinationPrefix.PrefixLength > 32 {
 			return fmt.Errorf("invalid native route family or prefix")
 		}
-		routes = append(routes, subnetRoute{v.InterfaceIndex, v.InterfaceLuid, netip.PrefixFrom(netip.AddrFrom4(addr.Addr), int(v.DestinationPrefix.PrefixLength)), netip.AddrFrom4(next.Addr)})
+		route := subnetRoute{
+			Index: v.InterfaceIndex, LUID: v.InterfaceLuid, Metric: v.Metric, Protocol: v.Protocol,
+			Prefix: netip.PrefixFrom(netip.AddrFrom4(addr.Addr), int(v.DestinationPrefix.PrefixLength)), NextHop: netip.AddrFrom4(next.Addr),
+		}
+		if route.LUID != 0 && route.isVPNLowerDefault() {
+			vpn := windows.MibIfRow2{InterfaceLuid: route.LUID}
+			route.OwnedVPN = windows.GetIfEntry2Ex(windows.MibIfEntryNormal, &vpn) == nil && vpn.InterfaceIndex == route.Index &&
+				strings.EqualFold(vpn.InterfaceGuid.String(), VPNGUID) && windows.UTF16ToString(vpn.Alias[:]) == VPNName && vpn.Type == VPNInterfaceType
+		}
+		routes = append(routes, route)
 	}
 	var at *windows.MibUnicastIpAddressTable
 	if e := windows.GetUnicastIpAddressTable(windows.AF_INET, &at); e != nil {

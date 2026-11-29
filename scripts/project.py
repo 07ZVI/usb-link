@@ -98,7 +98,7 @@ def prepare(profile="release"):
  zipped(ASSETS/'mac-payload.zip',{'suhang-usbnet.exe':OUT/'suhang-usbnet.exe'})
  bridge=sha(OUT/'suhang-usbnet.exe')
  (ASSETS/'mac-sources.json').write_text(json.dumps({'version':VERSION,'files':{'suhang-usbnet.exe':bridge},'payload_sha256':sha(ASSETS/'mac-payload.zip')},indent=2)+'\n', encoding='utf-8')
- run([DOTNET,'restore','desktop/Suhang.Desktop.csproj','--locked-mode','-r','win-x64','-p:NuGetAudit=false'])
+ run([DOTNET,'restore','desktop/Suhang.Desktop.csproj','--locked-mode','-r','win-x64','-p:Configuration=Release','-p:PublishReadyToRun=true','-p:NuGetAudit=false'])
  # Publish into a fresh directory: stale DLLs from an earlier release must not
  # silently become authorized content in the next publisher inventory.
  with tempfile.TemporaryDirectory(prefix='desktop-publish-',dir=OUT) as directory:

@@ -19,6 +19,21 @@ public sealed partial class Dashboard
         for(var i=0;i<groups.Length;i++)if(groups[i].Any(types.Contains))return i;
         return 6;
     }
+    static string USBDeviceIcon(JsonElement device)
+    {
+        var hint = Text(device, "display_kind");
+        if (hint == "keyboard") return Icons.Keyboard;
+        if (hint == "mouse") return Icons.Mouse;
+        if (hint == "link") return Icons.Link;
+        if (hint == "network") return Icons.Globe;
+        if (hint == "lighting") return Icons.Sun;
+        var types = Entries(device, "types").Select(t => t.GetString() ?? "").ToHashSet();
+        if (types.Contains("keyboard") && !types.Contains("mouse")) return Icons.Keyboard;
+        if (types.Contains("mouse") && !types.Contains("keyboard")) return Icons.Mouse;
+        if (types.Contains("storage")) return Icons.Drive;
+        if (types.Contains("network")) return Icons.Globe;
+        return Icons.Usb;
+    }
     static string USBDisplayKind(JsonElement device)
     {
         var hint=Text(device,"display_kind");
@@ -27,7 +42,7 @@ public sealed partial class Dashboard
         if(hint is "keyboard" or "mouse" or "network")return USBKind(hint);
         var types=Entries(device,"types").Select(t=>t.GetString()??"unknown").Where(t=>t!="composite").Distinct().ToList();
         if(types.Count>1)types.Remove("hid");
-        return types.Count==0?"USB 裝置":string.Join("、",types.Select(t=>t=="hid"?"HID 控制／輸入裝置":USBKind(t)));
+        return types.Count==0?"USB 裝置":string.Join("、",types.Select(t=>t=="hid"?"HID 裝置":USBKind(t)));
     }
     static string USBSize(ulong bytes)
     {
@@ -42,7 +57,7 @@ public sealed partial class Dashboard
     {
         var duplicates = devices.GroupBy(d=>Text(d,"name"),StringComparer.OrdinalIgnoreCase).ToDictionary(g=>g.Key,g=>g.Count(),StringComparer.OrdinalIgnoreCase);
         foreach(var group in devices.OrderBy(USBGroup).ThenBy(d=>Text(d,"name"),StringComparer.CurrentCultureIgnoreCase).GroupBy(USBGroup)){
-            usbRows.Children.Add(new Border{Padding=new Thickness(2, 12, 2, 0),Child=Label(usbGroupTitles[group.Key]+" · "+group.Count(),Scale.Secondary,FontWeight.SemiBold,key:"Muted")});
+            usbRows.Children.Add(new Border{Padding=new Thickness(2, 10, 2, 0),Child=Label(usbGroupTitles[group.Key]+" · "+group.Count(),Scale.Caption,FontWeight.SemiBold,key:"Subtle")});
             foreach(var device in group){
                 var location=Text(device,"location");
                 var metadata=$"VID {Text(device,"vid")} · PID {Text(device,"pid")} · Windows 已偵測";
@@ -59,7 +74,7 @@ public sealed partial class Dashboard
                 var info=new SelectableTextBlock{Text=metadata,FontSize=Scale.Secondary,TextWrapping=TextWrapping.Wrap,MaxWidth=380};info.Res(TextBlock.ForegroundProperty,"Muted");
                 var details=IconButton(Icons.Info,"裝置資訊",()=>{});details.Padding=new Thickness(6);details.Width=28;details.Height=28;
                 details.Content=Icons.Fixed(Icons.Info,16,"Muted");
-                details.Flyout=new Flyout{Content=Column(8,Label("裝置資訊",14,FontWeight.SemiBold),info)};
+                details.Flyout=new Flyout{Content=Column(8,Label("裝置資訊 · " + Text(device,"name"),Scale.Body,FontWeight.SemiBold),Rule(),info)};
                 // Key facts share one line; unknown values are left out ("尚未取得" only when nothing else is known).
                 var facts=new List<string>();
                 if(specification!="")facts.Add(specification);
@@ -75,9 +90,28 @@ public sealed partial class Dashboard
                     if(Text(disk,"problem") is {Length:>0} diskProblem)diskBodies.Add(Hint(diskProblem,"Warn",Scale.Caption));
                     else if(volumes.Length==0)diskBodies.Add(Hint("沒有已指派磁碟代號的磁碟區（可能未掛載或尚未格式化）。","Muted",Scale.Caption));
                 }
-                if(diskBodies.Count>0){content.Add(WithMargin(Rule(),new Thickness(0, 4, 0, 2)));content.AddRange(diskBodies);}
+                if(diskBodies.Count>0){content.Add(WithMargin(Rule(),new Thickness(0, 6, 0, 2)));content.AddRange(diskBodies);}
                 if(Text(device,"storage_problem") is {Length:>0} storageProblem)content.Add(Hint(storageProblem,"Warn",Scale.Caption));
-                usbRows.Children.Add(ListItem.Compact(Text(device,"name"),USBDisplayKind(device),facts.Count>0?string.Join(" · ",facts):"USB 版本尚未取得",details,content.ToArray()));
+
+                var isLink = Text(device, "display_kind") == "link";
+                var isSuperSpeed = specification.Contains("3.", StringComparison.Ordinal) || speed.Contains("Gbps", StringComparison.OrdinalIgnoreCase);
+                var tone = isLink ? "Ok" : isSuperSpeed ? "Accent" : "Idle";
+                var iconTile = IconTile.Make(USBDeviceIcon(device), tone == "Idle" ? "Muted" : tone, tone + "Soft", 30);
+
+                var kindBadge = new Border
+                {
+                    CornerRadius = new CornerRadius(99), Padding = new Thickness(7, 1.5), VerticalAlignment = VerticalAlignment.Center,
+                    Child = Label(USBDisplayKind(device), Scale.Caption, FontWeight.Medium, isLink ? "Ok" : "Muted")
+                }.Res(Border.BackgroundProperty, isLink ? "OkSoft" : "IdleSoft");
+
+                var titleLine = Row(8, Label(Text(device, "name"), Scale.Body, FontWeight.SemiBold), kindBadge);
+                var factsLine = Hint(facts.Count > 0 ? string.Join(" · ", facts) : "USB 版本尚未取得", facts.Count > 0 ? "Ink" : "Muted", Scale.Caption);
+                var head = Columns("Auto,*,Auto", iconTile, WithMargin(Column(2, titleLine, factsLine), new Thickness(10, 0)), details);
+                foreach (var ch in head.Children) ch.VerticalAlignment = VerticalAlignment.Center;
+
+                var cardStack = Column(6, head);
+                foreach (var c in content) cardStack.Children.Add(c);
+                usbRows.Children.Add(Card(cardStack, new Thickness(14, 10)));
             }
         }
     }
@@ -94,11 +128,11 @@ public sealed partial class Dashboard
         var line=Columns("*,Auto",name,amount);line.ColumnSpacing=12;
         var row=Column(4,line);
         if(percentage is double used){
-            var bar=new ProgressBar{Minimum=0,Maximum=100,Value=used,Height=4,HorizontalAlignment=HorizontalAlignment.Stretch};
+            var bar=new ProgressBar{Minimum=0,Maximum=100,Value=used,Height=5,CornerRadius=new CornerRadius(3),HorizontalAlignment=HorizontalAlignment.Stretch};
             bar.Res(ProgressBar.ForegroundProperty,used>=95?"Warn":"Accent");
             AutomationProperties.SetName(bar,$"{mount} {title} 已用 {used:0.#}%，可用 {USBSize(free)}");
             ToolTip.SetTip(bar,$"已用 {USBSize(total-free)} / {USBSize(total)} · 可用 {USBSize(free)}");row.Children.Add(bar);
         }
-        return WithMargin(row,new Thickness(0, 2, 0, 2));
+        return SubCard(row, new Thickness(10, 6));
     }
 }
