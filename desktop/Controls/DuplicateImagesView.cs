@@ -29,6 +29,7 @@ internal sealed class DuplicateImagesView : Border
     readonly ScrollViewer scroller;
     readonly HashSet<string> checkedPaths = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     readonly HashSet<string> protectedDirs = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    readonly Dictionary<string, (Border Tile, bool IsChecked)> tileLookup = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     string currentRoot = "";
     IReadOnlyList<ImageEntry> scannedEntries = Array.Empty<ImageEntry>();
@@ -37,8 +38,8 @@ internal sealed class DuplicateImagesView : Border
     SmartKeepRule activeRule = SmartKeepRule.BestQuality;
     (DuplicateImageGroup Group, ImageEntry Selected)? focused;
     CancellationTokenSource? scanCts;
-    bool isScanning;
-    int scanDone, scanTotal, visibleLimit = PageStep, scanSession;
+    bool isScanning, hasCompletedRoot;
+    int scanDone, scanTotal, visibleLimit = PageStep, scanSession, groupSession;
     string scanCurrentName = "";
 
     public DuplicateImagesView()
@@ -70,15 +71,17 @@ internal sealed class DuplicateImagesView : Border
     public void CancelScan()
     {
         scanSession++;
+        groupSession++;
         scanCts?.Cancel();
         isScanning = false;
+        hasCompletedRoot = false;
     }
 
     public void ScanFolder(string folderPath, bool forceRescan = false)
     {
         if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath)) return;
         var norm = Path.GetFullPath(folderPath);
-        if (!forceRescan && !isScanning && scannedEntries.Count > 0 &&
+        if (!forceRescan && (isScanning || hasCompletedRoot) &&
             string.Equals(currentRoot, norm, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
             RebuildHeader();
@@ -88,8 +91,10 @@ internal sealed class DuplicateImagesView : Border
         scanCts?.Cancel();
         var cts = scanCts = new CancellationTokenSource();
         var mine = ++scanSession;
+        groupSession++;
         currentRoot = norm;
         isScanning = true;
+        hasCompletedRoot = false;
         scanDone = 0; scanTotal = 0; scanCurrentName = "";
         visibleLimit = PageStep;
         scannedEntries = Array.Empty<ImageEntry>();
@@ -119,15 +124,16 @@ internal sealed class DuplicateImagesView : Border
             if (mine != scanSession) return;
             scannedEntries = entries;
             isScanning = false;
+            hasCompletedRoot = true;
             Regroup(applySmartRule: true);
         }
         catch (OperationCanceledException)
         {
-            if (mine == scanSession) { isScanning = false; RebuildAll(); }
+            if (mine == scanSession) { isScanning = false; hasCompletedRoot = false; RebuildAll(); }
         }
         catch
         {
-            if (mine == scanSession) { isScanning = false; RebuildAll(); }
+            if (mine == scanSession) { isScanning = false; hasCompletedRoot = false; RebuildAll(); }
         }
     }
 
@@ -232,7 +238,41 @@ internal sealed class DuplicateImagesView : Border
 
     void Regroup(bool applySmartRule)
     {
-        groups = DuplicateImageScanner.GroupImages(scannedEntries, similarityMode);
+        var mine = ++groupSession;
+        var entries = scannedEntries;
+        var modeSnapshot = similarityMode;
+        if (entries.Count <= 200 || !TreemapView.Animated)
+        {
+            FinishRegroup(DuplicateImageScanner.GroupImages(entries, modeSnapshot), applySmartRule);
+            return;
+        }
+        _ = Task.Run(() => DuplicateImageScanner.GroupImages(entries, modeSnapshot))
+            .ContinueWith(t =>
+            {
+                if (t.IsFaulted)
+                {
+                    _ = t.Exception;
+                    if (mine != groupSession) return;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (mine != groupSession) return;
+                        FinishRegroup(Array.Empty<DuplicateImageGroup>(), applySmartRule);
+                    });
+                    return;
+                }
+                if (t.IsCanceled || mine != groupSession) return;
+                var grouped = t.Result;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (mine != groupSession) return;
+                    FinishRegroup(grouped, applySmartRule);
+                });
+            }, TaskScheduler.Default);
+    }
+
+    void FinishRegroup(IReadOnlyList<DuplicateImageGroup> grouped, bool applySmartRule)
+    {
+        groups = grouped;
         if (applySmartRule)
         {
             checkedPaths.Clear();
@@ -427,6 +467,7 @@ internal sealed class DuplicateImagesView : Border
 
     void RebuildGroups()
     {
+        tileLookup.Clear();
         groupStack.Children.Clear();
 
         if (isScanning)
@@ -624,20 +665,39 @@ internal sealed class DuplicateImagesView : Border
          .Res(BorderBrushProperty, isFocused ? "Accent" : isChecked ? "Error" : "Stroke");
 
         ToolTip.SetTip(tile, $"{item.FullPath}\n解析度：{item.ResolutionText} · 大小：{DiskText.Size(item.Size)}\n單擊在右側並排比對 · 雙擊在檔案總管顯示");
-        tile.PointerEntered += (_, _) => { if (!isFocused && !isChecked) tile.Res(BackgroundProperty, "CardHover"); };
-        tile.PointerExited += (_, _) => { if (!isFocused && !isChecked) tile.Res(BackgroundProperty, "Field"); };
+        tileLookup[item.FullPath] = (tile, isChecked);
+        bool TileFocused() => focused is { } f && SamePath(f.Selected.FullPath, item.FullPath);
+        tile.PointerEntered += (_, _) => { if (!TileFocused() && !isChecked) tile.Res(BackgroundProperty, "CardHover"); };
+        tile.PointerExited += (_, _) => { if (!TileFocused() && !isChecked) tile.Res(BackgroundProperty, "Field"); };
         tile.PointerPressed += (_, e) =>
         {
             if (e.Source is Control src && src.GetVisualAncestors().Prepend(src).OfType<Button>().Any()) return;
             var pt = e.GetCurrentPoint(tile);
             if (!pt.Properties.IsLeftButtonPressed) return;
             if (e.ClickCount >= 2) { RevealRequested?.Invoke(item.FullPath); e.Handled = true; return; }
-            focused = (group, item);
-            RebuildGroups();
-            FocusChanged?.Invoke(focused);
+            SelectFocusedTile(group, item);
             e.Handled = true;
         };
         return tile;
+    }
+
+    void SelectFocusedTile(DuplicateImageGroup group, ImageEntry item)
+    {
+        var previousPath = focused?.Selected.FullPath;
+        focused = (group, item);
+        if (previousPath != null && tileLookup.TryGetValue(previousPath, out var prev))
+        {
+            prev.Tile.BorderThickness = new Thickness(1);
+            prev.Tile.Res(BackgroundProperty, prev.IsChecked ? "ErrorSoft" : "Field");
+            prev.Tile.Res(BorderBrushProperty, prev.IsChecked ? "Error" : "Stroke");
+        }
+        if (tileLookup.TryGetValue(item.FullPath, out var next))
+        {
+            next.Tile.BorderThickness = new Thickness(2);
+            next.Tile.Res(BackgroundProperty, next.IsChecked ? "ErrorSoft" : "AccentSoft");
+            next.Tile.Res(BorderBrushProperty, "Accent");
+        }
+        FocusChanged?.Invoke(focused);
     }
 
     internal static void AttachThumbnail(string fullPath, Image target, Control? placeholder, int decodeWidth = 280)

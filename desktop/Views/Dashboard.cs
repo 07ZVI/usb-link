@@ -778,20 +778,23 @@ public sealed partial class Dashboard : Window
         EventHandler onScaling = (_, _) => ShowScale();
         ShowScale(); ScalingChanged += onScaling;
 
-        var content = Column(Scale.Gutter,
-            AppWindow.Header("偏好設定與網路診斷", "管理啟動行為、iPad 信任隔離、介面主題及 Mac 網路共享。"),
+        var sections = new List<Control>
+        {
+            AppWindow.Header("偏好設定與網路診斷", "管理啟動行為、iPad 網路隔離、介面主題與 Mac 網路共享。"),
             settingsCard,
-            WithMargin(scaleNote, new Thickness(Scale.Small, 0, 0, Scale.Tight)),
             InternetSection(),
-            debugCard,
-            Gap(12));
-        content.MaxWidth = 880;
-        content.HorizontalAlignment = HorizontalAlignment.Stretch;
 #if USBLINK_LOCAL_DIAGNOSTICS
-        content.Children.Insert(4, LocalDiagnosticsSection());
+            LocalDiagnosticsSection(),
 #endif
+            debugCard,
+            WithMargin(scaleNote, new Thickness(Scale.Small, Scale.Tight, 0, 0)),
+            Gap(Scale.Small),
+        };
+        var content = Column(Scale.Gutter, sections.ToArray());
+        content.MaxWidth = 840;
+        content.HorizontalAlignment = HorizontalAlignment.Stretch;
         var scroll = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
-        detailWindow = NewPage("details", "設定", 520, 420, keepAlive: true);
+        detailWindow = NewPage("details", "設定", 560, 520, keepAlive: true);
         detailWindow.Content = AppWindow.Page(null, scroll);
         detailWindow.Closed += (_, _) =>
         {

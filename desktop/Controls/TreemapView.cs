@@ -96,6 +96,7 @@ internal sealed class TreemapView : Control
     {
         base.OnPropertyChanged(change);
         if (change.Property == BoundsProperty && Bounds.Size != laidOut) Relayout(Animated && laidOut.Width > 0);
+        if (change.Property == IsVisibleProperty && IsVisible) RequestFrame();
     }
 
     void ResolveTheme()
@@ -265,7 +266,7 @@ internal sealed class TreemapView : Control
             if (t >= 1) ghosts.RemoveAt(g); else { ghosts[g].Appear = 1 - t; busy = true; }
         }
         InvalidateVisual();
-        if (busy) RequestFrame();
+        if (busy && IsVisible) RequestFrame();
     }
     static bool Dimmable(Item i) => !(i.Cell.HasHeader || i.Cell.Node.Kind == NodeKind.FreeSpace);
 

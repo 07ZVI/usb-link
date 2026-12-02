@@ -82,8 +82,31 @@ internal static class DuplicateImageScanner
         return t;
     }
 
+    const int MaxFingerprintCacheEntries = 20000;
+    const int FingerprintEvictBatch = MaxFingerprintCacheEntries / 4;
+    static readonly object FingerprintTrimGate = new();
     static readonly ConcurrentDictionary<string, (long Size, long Ticks, ImageEntry Entry)> FingerprintCache =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    static void StoreFingerprint(string fullPath, long size, long ticks, ImageEntry entry)
+    {
+        if (FingerprintCache.Count >= MaxFingerprintCacheEntries)
+        {
+            lock (FingerprintTrimGate)
+            {
+                if (FingerprintCache.Count >= MaxFingerprintCacheEntries)
+                {
+                    var removed = 0;
+                    foreach (var kv in FingerprintCache)
+                    {
+                        if (FingerprintCache.TryRemove(kv.Key, out _) && ++removed >= FingerprintEvictBatch)
+                            break;
+                    }
+                }
+            }
+        }
+        FingerprintCache[fullPath] = (size, ticks, entry);
+    }
 
     static readonly object ThumbGate = new();
     static readonly Dictionary<string, LinkedListNode<(string Key, Bitmap? Bmp)>> ThumbCache = new(StringComparer.Ordinal);
@@ -300,7 +323,7 @@ internal static class DuplicateImageScanner
                 else
                 {
                     entry = BuildImageEntry(c, sha);
-                    FingerprintCache[c.FullPath] = (c.Size, c.LastWriteUtc.Ticks, entry);
+                    StoreFingerprint(c.FullPath, c.Size, c.LastWriteUtc.Ticks, entry);
                 }
 
                 if (sha.Length > 0) repBySha[sha] = entry;
@@ -335,10 +358,15 @@ internal static class DuplicateImageScanner
                 }
                 else entry = BuildImageEntry(item, sha);
 
-                FingerprintCache[item.FullPath] = (item.Size, item.LastWriteUtc.Ticks, entry);
+                StoreFingerprint(item.FullPath, item.Size, item.LastWriteUtc.Ticks, entry);
                 results.Add(entry);
                 var done = Interlocked.Increment(ref processed);
-                progress?.Report(new DuplicateScanProgress(done, total, item.Name));
+                var now = Environment.TickCount64;
+                if (done == total || now - Interlocked.Read(ref lastReportTick) >= 80)
+                {
+                    Interlocked.Exchange(ref lastReportTick, now);
+                    progress?.Report(new DuplicateScanProgress(done, total, item.Name));
+                }
             }
 
             return results.ToArray();

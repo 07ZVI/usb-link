@@ -43,6 +43,7 @@ internal sealed class DiskUsageView : IDisposable
     readonly WrapPanel recentStrip = new() { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
     Control recentBlock = null!;
     readonly Dictionary<string, Border> inspectorItemRows = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, (int Width, int Height)> imageDimensions = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     string? chartHoveredPath;
     readonly TextBox search = new() { Watermark = "篩選：*.mp4  >100MB  older:90d（按 / 搜尋）" };
     readonly List<(string Token, Border Pill, TextBlock Text)> quickFilterChips = new();
@@ -199,6 +200,17 @@ internal sealed class DiskUsageView : IDisposable
         root.SizeChanged += (_, e) => inspectorHost.IsVisible = e.NewSize.Width >= 880;
     }
 
+    async Task PickAndScanAsync(string title, bool duplicateMode = false)
+    {
+        try
+        {
+            var picked = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = title, AllowMultiple = false });
+            if (picked.Count > 0 && picked[0].TryGetLocalPath() is { Length: > 0 } path)
+                StartScan(path, startInDuplicateMode: duplicateMode);
+        }
+        catch (Exception ex) { problem.Show("Warn", "無法開啟資料夾選擇器：" + ex.Message); }
+    }
+
     internal async void PromptOrEnterDuplicateImages()
     {
         if (workPage.IsVisible && (view?.FullPath ?? scanRoot) is { Length: > 0 })
@@ -206,9 +218,7 @@ internal sealed class DiskUsageView : IDisposable
             SetMode(Mode.DuplicateImages);
             return;
         }
-        var picked = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "選擇要掃描重複圖片的資料夾", AllowMultiple = false });
-        if (picked.Count > 0 && picked[0].TryGetLocalPath() is { Length: > 0 } path)
-            StartScan(path, startInDuplicateMode: true);
+        await PickAndScanAsync("選擇要掃描重複圖片的資料夾", duplicateMode: true);
     }
 
     internal void OpenDuplicateImagesFor(DiskNode? folder = null)
@@ -291,17 +301,9 @@ internal sealed class DiskUsageView : IDisposable
         var sub = Hint("用環狀圖、方塊圖、副檔名排行或圖片去重找出空間佔用。全程本機掃描，不會上傳任何內容，刪除一律移至資源回收筒。");
         sub.MaxWidth = 620; sub.HorizontalAlignment = HorizontalAlignment.Left;
 
-        var pickFolderBtn = Action("選擇資料夾分析…", async () =>
-        {
-            var picked = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "選擇要分析的資料夾", AllowMultiple = false });
-            if (picked.Count > 0 && picked[0].TryGetLocalPath() is { Length: > 0 } path) StartScan(path);
-        }, Icons.Folder, primary: true);
+        var pickFolderBtn = Action("選擇資料夾分析…", async () => await PickAndScanAsync("選擇要分析的資料夾"), Icons.Folder, primary: true);
 
-        var dedupLaunchBtn = Action("掃描重複圖片…", async () =>
-        {
-            var picked = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "選擇要清理重複圖片的資料夾", AllowMultiple = false });
-            if (picked.Count > 0 && picked[0].TryGetLocalPath() is { Length: > 0 } path) StartScan(path, startInDuplicateMode: true);
-        }, Icons.DuplicateImages);
+        var dedupLaunchBtn = Action("掃描重複圖片…", async () => await PickAndScanAsync("選擇要清理重複圖片的資料夾", duplicateMode: true), Icons.DuplicateImages);
 
         var heroHead = Columns("*,Auto", Column(6, title, sub), Row(8, dedupLaunchBtn, pickFolderBtn));
         heroHead.ColumnSpacing = 16;
@@ -432,10 +434,7 @@ internal sealed class DiskUsageView : IDisposable
         foreach (var c in inner.Children) c.HorizontalAlignment = HorizontalAlignment.Center;
         inner.VerticalAlignment = VerticalAlignment.Center;
         var card = CardButton(inner, 236); card.MinHeight = 132;
-        card.Click += async (_, _) => {
-            var picked = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "選擇要分析的資料夾", AllowMultiple = false });
-            if (picked.Count > 0 && picked[0].TryGetLocalPath() is { Length: > 0 } path) StartScan(path);
-        };
+        card.Click += async (_, _) => await PickAndScanAsync("選擇要分析的資料夾");
         return Lift(card, index);
     }
 
@@ -448,10 +447,7 @@ internal sealed class DiskUsageView : IDisposable
         foreach (var c in inner.Children) c.HorizontalAlignment = HorizontalAlignment.Center;
         inner.VerticalAlignment = VerticalAlignment.Center;
         var card = CardButton(inner, 252); card.MinHeight = 132;
-        card.Click += async (_, _) => {
-            var picked = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "選擇要清理重複圖片的資料夾", AllowMultiple = false });
-            if (picked.Count > 0 && picked[0].TryGetLocalPath() is { Length: > 0 } path) StartScan(path, startInDuplicateMode: true);
-        };
+        card.Click += async (_, _) => await PickAndScanAsync("選擇要清理重複圖片的資料夾", duplicateMode: true);
         return Lift(card, index);
     }
 
@@ -787,7 +783,7 @@ internal sealed class DiskUsageView : IDisposable
             if (mode != Mode.DuplicateImages) Active(selected);
             last = last with { Phase = ScanPhase.Completed, Files = top.FileCount, Bytes = top.Size, Fraction = 1 };
             progressFill.Opacity = 0; ApplyProgress(); Render(true); UpdateStatus();
-            if (pendingDuplicateMode) { pendingDuplicateMode = false; dups.ScanFolder(view.FullPath); }
+            if (pendingDuplicateMode) { pendingDuplicateMode = false; if (mode != Mode.DuplicateImages) dups.ScanFolder(view.FullPath); }
         }
         catch (OperationCanceledException) { if (session == mine) { scanning = false; snapshotTimer?.Stop(); progressFill.Opacity = 0; UpdateChrome(); } }
         catch (Exception ex)
@@ -1242,7 +1238,7 @@ internal sealed class DiskUsageView : IDisposable
                 SyncCollector();
                 Render(true);
                 UpdateStatus();
-                foreach (var dir in touchedFoldedDirs) _ = tree!.RescanAsync(dir, null, CancellationToken.None);
+                if (tree != null && touchedFoldedDirs.Count > 0) _ = RescanFoldedDirectoriesAsync(tree, touchedFoldedDirs, session, cts?.Token ?? CancellationToken.None);
 
                 if (failed.Count == 0) problem.Show("Ok", $"已將 {removed.Count} 張重複圖片移到資源回收筒（約 {DiskText.Size(total)}）。");
                 else problem.Show("Warn", $"已清理 {removed.Count} 張；{failed.Count} 張未能移除（{string.Join("、", failed.Take(3))}）。");
@@ -1645,10 +1641,31 @@ internal sealed class DiskUsageView : IDisposable
             space = DriveCatalog.Find(scanRoot);
             if (collector.Count == 0) reviewing = false;
             selected = null; SyncCollector(); if (mode != Mode.DuplicateImages) Active(null); Render(true); UpdateStatus();
-            if (tree != null) foreach (var d in touchedFoldedDirs) _ = tree.RescanAsync(d, null, CancellationToken.None);
+            if (tree != null && touchedFoldedDirs.Count > 0) _ = RescanFoldedDirectoriesAsync(tree, touchedFoldedDirs, session, cts?.Token ?? CancellationToken.None);
             if (failed.Count == 0) problem.Show("Ok", "已將 " + done + " 個項目移到資源回收筒，釋放約 " + DiskText.Size(total) + "。");
             else problem.Show("Warn", "已移除 " + done + " 個項目；" + failed.Count + " 個沒有完成（" + string.Join("、", failed.Take(3)) + (failed.Count > 3 ? "…" : "") + "），仍留在待清理。");
         }, danger: true, detail: detailText);
+    }
+
+    async Task RescanFoldedDirectoriesAsync(DiskTree activeTree, IEnumerable<DiskNode> dirs, int mine, CancellationToken token)
+    {
+        var updated = false;
+        foreach (var dir in dirs)
+        {
+            if (disposed || session != mine || token.IsCancellationRequested) return;
+            try
+            {
+                await activeTree.RescanAsync(dir, null, token);
+                updated = true;
+            }
+            catch (OperationCanceledException) { return; }
+            catch (InvalidOperationException) { }
+        }
+        if (updated && !disposed && session == mine && !token.IsCancellationRequested)
+        {
+            Render(false);
+            UpdateStatus();
+        }
     }
 
     Border BuildInspectorNodeRow(DiskNode c, long parentSize, long maxSiblingSize, IBrush barBrush, Control swatch)
@@ -1735,8 +1752,44 @@ internal sealed class DiskUsageView : IDisposable
         if (n.Kind == NodeKind.File && n.Extension.Length > 0) Pair("副檔名", n.Extension);
         if (n.Kind == NodeKind.File && DuplicateImageScanner.CanPreviewImage(n.Extension))
         {
-            var (iw, ih) = DuplicateImageScanner.TryReadDimensions(n.FullPath);
-            if (iw > 0 && ih > 0) Pair("影像尺寸", $"{iw} × {ih} px");
+            if (imageDimensions.TryGetValue(n.FullPath, out var cachedDims))
+            {
+                if (cachedDims.Width > 0 && cachedDims.Height > 0) Pair("影像尺寸", $"{cachedDims.Width} × {cachedDims.Height} px");
+            }
+            else if (!TreemapView.Animated)
+            {
+                var (iw, ih) = DuplicateImageScanner.TryReadDimensions(n.FullPath);
+                imageDimensions[n.FullPath] = (iw, ih);
+                if (iw > 0 && ih > 0) Pair("影像尺寸", $"{iw} × {ih} px");
+            }
+            else
+            {
+                var r = kv.RowDefinitions.Count;
+                kv.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+                var dimKey = Label("影像尺寸", Scale.Secondary, key: "Muted");
+                var dimVal = Label("讀取中…", Scale.Secondary, FontWeight.Medium);
+                Grid.SetRow(dimKey, r); Grid.SetRow(dimVal, r); Grid.SetColumn(dimVal, 1);
+                kv.Children.Add(dimKey); kv.Children.Add(dimVal);
+                var imgPath = n.FullPath;
+                var mine = session;
+                _ = Task.Run(() => DuplicateImageScanner.TryReadDimensions(imgPath)).ContinueWith(t =>
+                {
+                    if (t.IsFaulted) return;
+                    var dims = t.Result;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (disposed || session != mine) return;
+                        if (imageDimensions.Count >= 4096)
+                        {
+                            foreach (var k in imageDimensions.Keys.Take(1024).ToArray())
+                                imageDimensions.Remove(k);
+                        }
+                        imageDimensions[imgPath] = dims;
+                        if (dims.Width > 0 && dims.Height > 0) dimVal.Text = $"{dims.Width} × {dims.Height} px";
+                        else { dimKey.IsVisible = false; dimVal.IsVisible = false; }
+                    });
+                }, TaskScheduler.Default);
+            }
         }
         else Pair("包含檔案", DiskText.Count(n.FileCount));
         if (n.Kind == NodeKind.Directory) Pair("子資料夾", DiskText.Count(n.DirectoryCount));

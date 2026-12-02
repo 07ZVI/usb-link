@@ -141,13 +141,12 @@ public sealed partial class Dashboard
                 localToggle.IsChecked = true;
                 localToggle.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 detailWindow!.UpdateLayout();
-                var experimentFold = detailWindow!.GetVisualDescendants().OfType<Expander>().Single(e => e.Header?.ToString() == "連線實驗");
-                if (experimentFold.IsExpanded) throw new InvalidOperationException("connection experiments must start collapsed on each open");
-                experimentFold.IsExpanded = true;
-                detailWindow!.UpdateLayout();
-                var experimentSwitches = ((Control)experimentFold.Content!).GetVisualDescendants().OfType<ToggleSwitch>().ToArray();
-                if (experimentSwitches.Length != 1 || experimentSwitches.Any(t => !t.IsEffectivelyVisible)) throw new InvalidOperationException("expanded experiments must contain only the explicit NCM Direct control");
-                if (detailWindow!.GetVisualDescendants().OfType<ToggleSwitch>().Any(t => AutomationProperties.GetName(t) is "照片介面隔離" or "照片介面前置阻斷" or "Apple 服務屏蔽對照")) throw new InvalidOperationException("automatic diagnostics and retired experiments must have no separate switch");
+                if (detailWindow!.GetVisualDescendants().OfType<Expander>().Any(e => e.Header?.ToString() == "連線實驗"))
+                    throw new InvalidOperationException("connection experiments expander must be removed from settings UI");
+                if (detailWindow!.GetVisualDescendants().OfType<ToggleSwitch>().Any(t => AutomationProperties.GetName(t) is "NCM Direct（模式 5）" or "照片介面隔離" or "照片介面前置阻斷" or "Apple 服務屏蔽對照"))
+                    throw new InvalidOperationException("connection experiments and retired switches must have no toggle control");
+                if (detailWindow!.GetVisualDescendants().OfType<ComboBox>().Any(c => AutomationProperties.GetName(c) == "Mac 連線 MTU 上限（實驗）"))
+                    throw new InvalidOperationException("Mac MTU cap experiment control must be removed from settings UI");
                 var textFold = detailWindow!.GetVisualDescendants().OfType<Expander>().Single(e => e.Header?.ToString() == "完整診斷文字");
                 if (textFold.IsExpanded) throw new InvalidOperationException("full diagnostic text must start collapsed");
                 textFold.IsExpanded = true;
@@ -191,31 +190,29 @@ public sealed partial class Dashboard
                 {
                     using var state = JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, object> { [experiment.Key] = new { available = true, requested = true, effective = false, busy = false, persistence = "saved", saved_enabled = true, phase = "waiting" } }));
                     UpdateLocalDiagnostics(state.RootElement);
-                    var control = detailWindow!.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == experiment.Title);
-                    if (control.IsChecked != true || experiment.Effective || !control.IsEnabled) throw new InvalidOperationException("saved experiment selection must not fabricate effective state");
+                    if (!experiment.Saved || experiment.Effective) throw new InvalidOperationException("saved experiment selection must not fabricate effective state");
                     experiment.PendingID = new string('f', 32); experiment.PendingEnabled = false;
                     UpdateLocalDiagnostics(state.RootElement);
-                    if (experiment.PendingID == "" || control.IsChecked == true) throw new InvalidOperationException("stale experiment snapshot finished a current off request");
+                    if (experiment.PendingID == "" || experiment.PendingEnabled || !experiment.Saved) throw new InvalidOperationException("stale experiment snapshot finished a current off request");
                     using var failure = JsonDocument.Parse(JsonSerializer.Serialize(new { @event = "local-control-result", action = experiment.Action + "-off", request_id = experiment.PendingID, code = "CORE_UI_ACTION_FAILED" }));
                     Update(failure.RootElement);
-                    if (experiment.PendingID != "" || experiment.DeliveryFailureID == "" || control.IsChecked != true) throw new InvalidOperationException("failed experiment delivery must release wait and preserve last authority");
+                    if (experiment.PendingID != "" || experiment.DeliveryFailureID == "" || !experiment.Saved) throw new InvalidOperationException("failed experiment delivery must release wait and preserve last authority");
                     UpdateLocalDiagnostics(state.RootElement);
                     if (experiment.DeliveryFailureID == "") throw new InvalidOperationException("old snapshots must preserve uncertain delivery warning");
                     using var ack = JsonDocument.Parse(JsonSerializer.Serialize(new Dictionary<string, object> { [experiment.Key] = new { available = true, requested = false, effective = false, busy = false, persistence = "saved", saved_enabled = false, request_id = experiment.DeliveryFailureID, phase = "off" } }));
                     UpdateLocalDiagnostics(ack.RootElement);
-                    if (experiment.DeliveryFailureID != "" || control.IsChecked == true) throw new InvalidOperationException("matching authoritative experiment ack must replace delivery warning");
+                    if (experiment.DeliveryFailureID != "" || experiment.Saved) throw new InvalidOperationException("matching authoritative experiment ack must replace delivery warning");
                 }
                 using var capState = JsonDocument.Parse("""{"mac_mtu_cap":{"available":true,"busy":false,"persistence":"saved","saved_cap":"9000","effective_cap":"9000","applies":"next_connection"}}""");
                 UpdateLocalDiagnostics(capState.RootElement);
-                var capControl = detailWindow!.GetVisualDescendants().OfType<ComboBox>().Single(c => AutomationProperties.GetName(c) == "Mac 連線 MTU 上限（實驗）");
-                if (capControl.SelectedIndex != 1 || !capControl.IsEnabled || macMtuCapSaved != "9000") throw new InvalidOperationException("saved MTU cap must be shown and selectable");
+                if (macMtuCapSaved != "9000") throw new InvalidOperationException("saved MTU cap state must deserialize cleanly");
                 macMtuCapPendingID = new string('e', 32); macMtuCapPendingValue = "1500";
                 UpdateLocalDiagnostics(capState.RootElement);
-                if (macMtuCapPendingID == "" || capControl.SelectedIndex != 2) throw new InvalidOperationException("stale MTU cap snapshot finished a current request");
+                if (macMtuCapPendingID == "" || macMtuCapSaved != "9000") throw new InvalidOperationException("stale MTU cap snapshot finished a current request");
                 using (var capFailure = JsonDocument.Parse("""{"event":"local-control-result","action":"mac-mtu-cap-1500","request_id":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","code":"CORE_UI_ACTION_FAILED"}""")) Update(capFailure.RootElement);
-                if (macMtuCapPendingID != "" || macMtuCapDeliveryFailureID == "" || capControl.SelectedIndex != 1) throw new InvalidOperationException("failed MTU cap delivery must release the wait and keep the last saved value");
+                if (macMtuCapPendingID != "" || macMtuCapDeliveryFailureID == "" || macMtuCapSaved != "9000") throw new InvalidOperationException("failed MTU cap delivery must release the wait and keep the last saved value");
                 using (var capAck = JsonDocument.Parse("""{"mac_mtu_cap":{"available":true,"busy":false,"persistence":"saved","saved_cap":"1500","effective_cap":"1500","request_id":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}}""")) UpdateLocalDiagnostics(capAck.RootElement);
-                if (macMtuCapDeliveryFailureID != "" || capControl.SelectedIndex != 2 || !macMtuCapMessage.Contains("下次 Mac 連線")) throw new InvalidOperationException("matching MTU cap acknowledgement must replace the delivery warning");
+                if (macMtuCapDeliveryFailureID != "" || macMtuCapSaved != "1500" || !macMtuCapMessage.Contains("下次 Mac 連線")) throw new InvalidOperationException("matching MTU cap acknowledgement must replace the delivery warning");
                 using (var armed = JsonDocument.Parse("""{"photo_policy":{"available":true,"requested":true,"effective":false,"busy":false,"persistence":"saved","saved_enabled":true,"policy_armed":true,"phase":"policy_armed_waiting_reenumeration"}}""")) UpdateLocalDiagnostics(armed.RootElement);
                 if (!trustExperiments.Single(e => e.Key == "photo_policy").Message.Contains("尚未確認前置阻斷")) throw new InvalidOperationException("armed policy must not imply blocked photo traffic");
                 using (var unsupported = JsonDocument.Parse("""{"photo_policy":{"available":false,"requested":true,"effective":false,"busy":false,"persistence":"saved","saved_enabled":true,"phase":"unsupported","error":"PHOTO_POLICY_WINDOWS_EDITION_OR_BUILD_UNSUPPORTED"}}""")) UpdateLocalDiagnostics(unsupported.RootElement);
@@ -234,23 +231,23 @@ public sealed partial class Dashboard
                 if (trustExperiments.Single(e => e.Key == "ncm_direct") is var activeDirect && (!activeDirect.Message.Contains("已通過 IPv4") || activeDirect.NeedsAttention)) throw new InvalidOperationException("active verified direct networking must not look like a failed recovery obligation");
                 using (var directStopping = JsonDocument.Parse("""{"ncm_direct":{"available":true,"requested":false,"effective":true,"busy":true,"persistence":"saved","saved_enabled":false,"phase":"direct_network_stopping","ordinary_ipv4_network_ready":true,"recovery_required":true}}""")) UpdateLocalDiagnostics(directStopping.RootElement);
                 if (trustExperiments.Single(e => e.Key == "ncm_direct") is var stoppingDirect && (stoppingDirect.Message.Contains("已通過") || !stoppingDirect.NeedsAttention)) throw new InvalidOperationException("stopping direct networking must never revive an earlier ready status");
-                experimentFold.IsExpanded = false;
                 detailWindow!.UpdateLayout();
                 TextBlock VisibleSummary(string name) => detailWindow!.GetVisualDescendants().OfType<TextBlock>().Single(t => AutomationProperties.GetName(t) == name && t.IsEffectivelyVisible);
-                if (!VisibleSummary("本地實驗恢復狀態").Text!.Contains("NCM Direct")) throw new InvalidOperationException("direct stop must remain visible outside collapsed experiments");
+                if (!VisibleSummary("本地實驗恢復狀態").Text!.Contains("NCM Direct")) throw new InvalidOperationException("direct stop recovery must remain visible");
                 using (var recoveryBusy = JsonDocument.Parse("""{"photo_isolation":{"available":true,"requested":false,"effective":false,"busy":true,"phase":"recovering","persistence":"saved","saved_enabled":false},"amds_hold":{"available":true,"requested":false,"effective":false,"busy":true,"phase":"recovering","persistence":"saved","saved_enabled":false}}""")) UpdateLocalDiagnostics(recoveryBusy.RootElement);
-                if (!VisibleSummary("照片介面恢復狀態").Text!.Contains("尚未確認完成") || !VisibleSummary("本地實驗恢復狀態").Text!.Contains("Apple 服務")) throw new InvalidOperationException("busy restoration must remain outside collapsed experiments");
+                if (!VisibleSummary("照片介面恢復狀態").Text!.Contains("尚未確認完成") || !VisibleSummary("本地實驗恢復狀態").Text!.Contains("Apple 服務")) throw new InvalidOperationException("busy restoration must remain visible");
                 using (var closedRecovery = JsonDocument.Parse("""{"developer_debug":{"available":true,"enabled":false,"busy":false},"photo_isolation":{"available":true,"requested":false,"effective":false,"busy":false,"phase":"recovery_pending","error":"PHOTO_RESTORE_FAILED","persistence":"saved","saved_enabled":false},"amds_hold":{"available":true,"requested":false,"effective":false,"busy":false,"phase":"recovery_failed","error":"AMDS_RESTORE_FAILED","persistence":"saved","saved_enabled":false}}""")) UpdateLocalDiagnostics(closedRecovery.RootElement);
                 if (!VisibleSummary("照片介面恢復狀態").Text!.Contains("PHOTO_RESTORE_FAILED") || !VisibleSummary("本地實驗恢復狀態").Text!.Contains("AMDS_RESTORE_FAILED")) throw new InvalidOperationException("master off must retain photo and service recovery failures");
                 using (var recoveredControls = JsonDocument.Parse("""{"developer_debug":{"available":true,"enabled":true,"busy":false},"photo_isolation":{"available":true,"requested":false,"effective":false,"busy":false,"phase":"off","persistence":"saved","saved_enabled":false},"photo_policy":{"available":true,"requested":false,"effective":false,"busy":false,"phase":"off","persistence":"saved","saved_enabled":false},"ncm_direct":{"available":true,"requested":false,"effective":false,"busy":false,"phase":"recovery_verified","persistence":"saved","saved_enabled":false},"amds_hold":{"available":true,"requested":false,"effective":false,"busy":false,"phase":"off","persistence":"saved","saved_enabled":false}}""")) UpdateLocalDiagnostics(recoveredControls.RootElement);
                 if (detailWindow!.GetVisualDescendants().OfType<TextBlock>().Any(t => (AutomationProperties.GetName(t) is "本地實驗恢復狀態" or "照片介面恢復狀態") && t.IsEffectivelyVisible)) throw new InvalidOperationException("confirmed recovery must clear outside warnings");
-                experimentFold.IsExpanded = true;
                 detailWindow!.UpdateLayout();
                 var originalOutput = Console.Out;
+                var prevNoBackend = Program.NoBackendReader;
                 using (var markerOutput = new StringWriter())
                 {
                     try
                     {
+                        Program.NoBackendReader = true;
                         Console.SetOut(markerOutput);
                         SendDeveloperDebug(true, new string('a', 32)); SendDeveloperDebug(false, new string('b', 32));
                         var debugRequests = markerOutput.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -264,10 +261,6 @@ public sealed partial class Dashboard
                         markerOutput.GetStringBuilder().Clear();
                         foreach (var experiment in trustExperiments.Where(e => e.Key == "ncm_direct"))
                         {
-                            var control = detailWindow!.GetVisualDescendants().OfType<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == experiment.Title);
-                            control.IsChecked = true;
-                            control.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                            if (markerOutput.ToString() != "" || experiment.Message != "介面預覽，未傳送實驗設定。") throw new InvalidOperationException("preview experiment must not emit live RPC");
                             SendTrustExperiment(experiment.Action, true, new string('a', 32));
                             SendTrustExperiment(experiment.Action, false, new string('b', 32));
                             var requests = markerOutput.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
@@ -301,7 +294,11 @@ public sealed partial class Dashboard
                         }
                         if (markerOutput.ToString() != "") throw new InvalidOperationException("invalid experiment request emitted");
                     }
-                    finally { Console.SetOut(originalOutput); }
+                    finally
+                    {
+                        Program.NoBackendReader = prevNoBackend;
+                        Console.SetOut(originalOutput);
+                    }
                 }
 #else
                 if (typeof(Dashboard).GetMethod("LocalDiagnosticsSection", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) != null)

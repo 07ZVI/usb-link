@@ -63,8 +63,8 @@ public sealed partial class Dashboard
 
     Control OpenSSHPanel()
     {
-        sshBusy = sshRendering = sshLoaded = false;
-        sshPendingID = sshPendingAction = "";
+        sshRendering = sshLoaded = false;
+        if (!sshBusy) sshPendingID = sshPendingAction = "";
         sshKeys = new() { Spacing = 6 };
         sshServiceActions = new() { Orientation = Orientation.Horizontal, Spacing = Scale.Small };
         sshState = Label(sshStatusKnown || sshInstalled
@@ -382,7 +382,7 @@ public sealed partial class Dashboard
     {
         var id = Text(d, "request_id"); var action = Text(d, "action");
         if (action == "openssh-decide") {
-            if (id != "") ShareRequest(new { action = "openssh-decide", id, decision = "openssh" });
+            if (id != "") ShareRequest(new { action = "ui-result-ack", id, decision = "openssh" });
             return;
         }
         if (id != "" && (id != sshPendingID || action != sshPendingAction) || id == "" && !preview) return;
@@ -520,7 +520,11 @@ public sealed partial class Dashboard
 
     void CloseOpenSSH()
     {
-        sshTimer?.Stop(); sshPendingID = sshPendingAction = ""; sshBusy = sshLoaded = false;
+        sshLoaded = false;
+        if (sshPendingAction != "openssh-refresh" && sshPendingAction != "openssh-start" && sshPendingAction != "openssh-stop")
+        {
+            sshTimer?.Stop(); sshPendingID = sshPendingAction = ""; sshBusy = false;
+        }
         if (sshInput != null) sshInput.Text = "";
         SyncSSHQuick();
     }

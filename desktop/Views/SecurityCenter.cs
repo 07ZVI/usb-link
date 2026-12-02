@@ -221,7 +221,8 @@ public sealed partial class Dashboard
     void OpenSecurity(int tab = TasksTab)
     {
         if (securityWindow != null) { if (securityTabs != null) securityTabs.SelectedIndex = tab; securityWindow.Activate(); return; }
-        securityBusy = false; securityPendingID = securityPendingAction = ""; renderedSecurityTabs.Clear();
+        if (!securityBusy) securityPendingID = securityPendingAction = "";
+        renderedSecurityTabs.Clear();
         // Closed window children retain logical parents. Recreate the controls
         // instead of attaching the same instances to a second window.
         firewallRows = new() { Spacing = 10 }; connectionRows = new() { Spacing = 10 }; usbRows = new() { Spacing = 10 };
@@ -230,6 +231,7 @@ public sealed partial class Dashboard
         discardPendingButton = Action("移除未完成規則", () => ConfirmSecurity("移除未完成規則", "將移除這項未完成操作所屬的 USB Link 規則。原有應用程式規則也可能一併移除。", () => SendSecurity(new { action = "firewall-discard-pending" }), "移除"), danger: true);
         discardPendingButton.IsVisible = false;
         var refresh = securityRefresh = IconButton(Icons.Retry, "重新整理目前分頁", RefreshSecuritySection);
+        refresh.IsEnabled = !securityBusy;
         var proxy = VPNControlBar();
         var tasks = taskManager = new TaskManagerView(preview, vpnDraft, SetVPNRule, RefreshSecuritySection, VPNProgramActions());
         var programs = Rows("Auto,*", proxy, tasks.View);
@@ -342,11 +344,14 @@ public sealed partial class Dashboard
         };
         window.Closed += (_, _) => {
             taskManager?.Dispose(); taskManager = null;
-            securityTimer?.Stop(); securityPendingID = securityPendingAction = "";
+            if (securityPendingAction != "security-refresh")
+            {
+                securityTimer?.Stop(); securityPendingID = securityPendingAction = ""; securityBusy = false;
+            }
             fwAllowPill = fwBlockPill = fwWarnPill = diagUsbPill = diagTcpPill = null;
             diagUsbSection = diagTcpSection = diagDivider = null;
             CloseGatewayPanel(); CloseOpenSSH(); CloseVPNPanel();
-            window.Content = null; securityWindow = null; securityTabs = null; securitySnapshot = default; renderedSecurityTabs.Clear(); securityBusy = false;
+            window.Content = null; securityWindow = null; securityTabs = null; securitySnapshot = default; renderedSecurityTabs.Clear();
         };
         window.Show(this);
         tabs.SelectedIndex = tab; SyncTaskManager(); if (securitySnapshot.ValueKind == JsonValueKind.Object) RenderSecurityTab(); SyncSecurityFooter(); if (!vpnLoaded) RequestVPN("vpn-refresh");

@@ -67,14 +67,7 @@ public sealed partial class Dashboard
         });
         var photoRecoveryStatus = Hint("");
         Avalonia.Automation.AutomationProperties.SetName(photoRecoveryStatus, "照片介面恢復狀態");
-        var experiments = new Expander
-        {
-            Header = "連線實驗", IsExpanded = false, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch,
-            Content = Column(12,
-                Hint("NCM Direct 為進階對照功能，預設不啟用。日常網路所需的 Apple 服務與照片介面策略由程式自動管理。"),
-                TrustExperimentControls()),
-        };
-        var tools = Column(12, experiments,
+        var tools = Column(12,
             new Expander { Header = "完整診斷文字", IsExpanded = false, HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch, Content = Column(8, text, Row(8, copy, export)) });
         var experimentRecoveryStatus = TrustExperimentRecoveryStatus();
         void Refresh()
@@ -104,7 +97,7 @@ public sealed partial class Dashboard
         };
         localDiagnosticsRefresh = Refresh;
         Refresh();
-        return Section.Make("開發者調試", "開啟後可查看完整診斷，並允許 Mac 經 USB 推送已簽名的新版完整安裝包；關閉會撤銷推送授權。安裝時會中斷連線，Windows 仍保留管理員確認。開關狀態會保存，背景程式重啟後會恢復。",
+        return Section.Make("開發者調試", "開啟後可檢視與匯出完整診斷，並允許 Mac 經 USB 推送已簽名安裝包；關閉即撤銷授權（安裝仍需管理員確認）。",
             Column(12, status, photoRecoveryStatus, experimentRecoveryStatus, tools), toggle);
     }
 

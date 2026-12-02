@@ -196,7 +196,8 @@ public sealed partial class Dashboard
         var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         if (windows.Length > 0 && path.StartsWith(windows.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
             AppWindow.Confirm(owner, "變更 Windows 程式的外網權限？",
-                "這個程式位於 Windows 系統目錄。變更外網權限可能影響系統服務。", "確認變更", Save, detail: path);
+                "這個程式位於 Windows 系統目錄。變更外網權限可能影響系統服務。", "確認變更", Save,
+                cancel: () => { taskManager?.Render(refreshPermissions: true); RefreshVPNControls(); }, detail: path);
         else Save();
     }
 
