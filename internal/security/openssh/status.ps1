@@ -10,11 +10,69 @@ function Get-ApprovedSSHExecutable($service) {
     if($exe -notin $allowed){throw '現有 sshd 使用自訂位置或啟動參數，請先手動檢查，USB Link 不會修改這套安裝。'}
     return $exe
 }
+function Test-SSHHostKeysPresent {
+    $sshDir=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'ssh'
+    return @(Get-ChildItem -LiteralPath $sshDir -Filter 'ssh_host_*_key' -File -ErrorAction SilentlyContinue).Count -gt 0
+}
+function Invoke-Native($exe,[string[]]$extraArgs) {
+    $prev=$ErrorActionPreference
+    $ErrorActionPreference='Continue'
+    try {
+        $lines=@(& $exe @extraArgs 2>&1 | ForEach-Object { "$_" })
+        return [pscustomobject]@{Code=$LASTEXITCODE;Lines=$lines}
+    } finally {
+        $ErrorActionPreference=$prev
+    }
+}
+function Ensure-SSHHostKeys($exe) {
+    if(Test-SSHHostKeysPresent){return}
+    $keygen=Join-Path (Split-Path -Parent $exe) 'ssh-keygen.exe'
+    if(!(Test-Path -LiteralPath $keygen -PathType Leaf)){throw '找不到對應的 ssh-keygen.exe，無法初始化 OpenSSH 主機金鑰。'}
+    $sshDir=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'ssh'
+    if(!(Test-Path -LiteralPath $sshDir -PathType Container)){New-Item -ItemType Directory -Path $sshDir -Force | Out-Null}
+    $res=Invoke-Native $keygen @('-A')
+    if($res.Code -ne 0 -or !(Test-SSHHostKeysPresent)){throw '無法初始化 OpenSSH 主機金鑰。'}
+}
+function Invoke-SSHDReadonlyConfig($exe,[string[]]$extraArgs) {
+    if(Test-SSHHostKeysPresent){
+        return Invoke-Native $exe $extraArgs
+    }
+    $keygen=Join-Path (Split-Path -Parent $exe) 'ssh-keygen.exe'
+    if(!(Test-Path -LiteralPath $keygen -PathType Leaf)){
+        return Invoke-Native $exe $extraArgs
+    }
+    $tmpDir=Join-Path ([IO.Path]::GetTempPath()) ('usblink-sshd-'+[Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    $proc=$null
+    try {
+        $tmpKey=Join-Path $tmpDir 'ssh_host_ed25519_key'
+        $psi=[Diagnostics.ProcessStartInfo]::new($keygen,('-q -t ed25519 -N "" -f "{0}"' -f $tmpKey))
+        $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+        $proc=[Diagnostics.Process]::Start($psi)
+        $outTask=$proc.StandardOutput.ReadToEndAsync()
+        $errTask=$proc.StandardError.ReadToEndAsync()
+        if(!$proc.WaitForExit(10000)){
+            try{$proc.Kill()}catch{}
+        } else {
+            $proc.WaitForExit()
+            [void]$outTask.Wait(1000)
+            [void]$errTask.Wait(1000)
+        }
+        if(!(Test-Path -LiteralPath $tmpKey -PathType Leaf)){
+            return Invoke-Native $exe $extraArgs
+        }
+        return Invoke-Native $exe (@('-h',$tmpKey)+$extraArgs)
+    } finally {
+        if($proc){try{$proc.Dispose()}catch{}}
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 if($service){$exe=Get-ApprovedSSHExecutable $service}
 if($r.action -eq 'start'){
     if(!$service){throw '尚未安裝 OpenSSH Server。'}
-    & $exe -t 2>&1 | Out-Null
-    if($LASTEXITCODE -ne 0){throw 'OpenSSH 設定檢查失敗，服務未啟動。'}
+    Ensure-SSHHostKeys $exe
+    $check=Invoke-Native $exe @('-t')
+    if($check.Code -ne 0){throw 'OpenSSH 設定檢查失敗，服務未啟動。'}
     Start-Service sshd
 } elseif($r.action -eq 'stop'){
     if(!$service){throw '尚未安裝 OpenSSH Server。'}
@@ -48,8 +106,8 @@ if($service){
     $exe=Get-ApprovedSSHExecutable $service
     $out.executable=$exe
     if(!$r.sid){
-        $globalConfig=@(& $exe -T 2>&1)
-        if($LASTEXITCODE -eq 0){Add-SSHNetworkStatus $globalConfig}
+        $globalCheck=Invoke-SSHDReadonlyConfig $exe @('-T')
+        if($globalCheck.Code -eq 0){Add-SSHNetworkStatus $globalCheck.Lines}
     }
 }
 if($r.sid){
@@ -58,13 +116,13 @@ if($r.sid){
     $out.sid=$user.SID.Value;$out.username=$user.Name
     if($user.Name -match '[,=\r\n]'){throw '此帳戶名稱含不支援的字元，請手動管理公鑰。'}
     if(!$service){throw '請先安裝 OpenSSH Server，再管理公鑰。'}
-    $exe=$service.PathName.Trim('"')
+    $exe=Get-ApprovedSSHExecutable $service
     # Resolve using sshd itself so the default administrator Match block is
     # respected. Refuse custom paths instead of writing an ineffective file.
-    $config=@(& $exe -T -C ('user='+$user.Name.ToLowerInvariant()+',host=localhost,addr=10.6.9.2,laddr=10.6.9.1,lport=22') 2>&1)
-    if($LASTEXITCODE -ne 0){throw '無法讀取 OpenSSH 的有效設定，請先檢查 sshd_config 與主機金鑰。'}
-    Add-SSHNetworkStatus $config
-    $entry=@($config | Where-Object {"$_" -match '^authorizedkeysfile '})
+    $userCheck=Invoke-SSHDReadonlyConfig $exe @('-T','-C',('user='+$user.Name.ToLowerInvariant()+',host=localhost,addr=10.6.9.2,laddr=10.6.9.1,lport=22'))
+    if($userCheck.Code -ne 0){throw '無法讀取 OpenSSH 的有效設定，請先檢查 sshd_config 與主機金鑰。'}
+    Add-SSHNetworkStatus $userCheck.Lines
+    $entry=@($userCheck.Lines | Where-Object {"$_" -match '^authorizedkeysfile '})
     if($entry.Count -ne 1){throw '無法確認 OpenSSH 公鑰檔案位置。'}
     $relative=("$($entry[0])".Substring(19)).Trim().Replace('\','/')
     $shared=Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'ssh\administrators_authorized_keys'

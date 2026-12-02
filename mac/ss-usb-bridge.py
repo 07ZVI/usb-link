@@ -5,8 +5,21 @@ import asyncio
 import ipaddress
 import re
 import signal
+import socket
 import subprocess
 import sys
+
+FULL_DUPLEX_IDLE_SECONDS = 3600
+HALF_CLOSE_IDLE_SECONDS = 300
+
+
+def enable_keepalive(writer: asyncio.StreamWriter) -> None:
+    sock = writer.get_extra_info("socket")
+    if sock is not None:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        except OSError:
+            pass
 
 
 def detect_en0_ipv4() -> str:
@@ -18,21 +31,71 @@ def detect_en0_ipv4() -> str:
     raise RuntimeError("Could not detect active IPv4 address on en0; pass --target-host explicitly.")
 
 
-async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+class RelayState:
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.last_activity = loop.time()
+        self.half_closed = asyncio.Event()
+
+    def touch(self) -> None:
+        self.last_activity = self.loop.time()
+
+
+async def _cancel_task(task) -> None:
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, state: RelayState) -> None:
+    read_task = None
+    half_task = None
     try:
         while True:
-            chunk = await reader.read(65536)
+            read_task = asyncio.create_task(reader.read(65536))
+            while not read_task.done():
+                if state.half_closed.is_set():
+                    await asyncio.wait_for(asyncio.shield(read_task), timeout=HALF_CLOSE_IDLE_SECONDS)
+                    break
+                remaining = FULL_DUPLEX_IDLE_SECONDS - (state.loop.time() - state.last_activity)
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
+                half_task = asyncio.create_task(state.half_closed.wait())
+                await asyncio.wait(
+                    {read_task, half_task},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                await _cancel_task(half_task)
+                half_task = None
+            chunk = await read_task
+            read_task = None
             if not chunk:
-                break
+                state.half_closed.set()
+                if writer.can_write_eof():
+                    writer.write_eof()
+                return
+            state.touch()
             writer.write(chunk)
-            await writer.drain()
-    except (OSError, asyncio.CancelledError):
-        pass
-    finally:
+            await asyncio.wait_for(writer.drain(), timeout=HALF_CLOSE_IDLE_SECONDS)
+            state.touch()
+    except asyncio.CancelledError:
         try:
             writer.close()
         except OSError:
             pass
+        raise
+    except (OSError, asyncio.TimeoutError):
+        try:
+            writer.close()
+        except OSError:
+            pass
+    finally:
+        await _cancel_task(half_task)
+        await _cancel_task(read_task)
 
 
 async def handle_client(
@@ -48,19 +111,28 @@ async def handle_client(
         client_writer.close()
         return
 
+    enable_keepalive(client_writer)
+    upstream_writer = None
     try:
         upstream_reader, upstream_writer = await asyncio.wait_for(
             asyncio.open_connection(target_host, target_port), timeout=5.0
         )
+        enable_keepalive(upstream_writer)
+        state = RelayState(asyncio.get_running_loop())
+        await asyncio.gather(
+            pipe(client_reader, upstream_writer, state),
+            pipe(upstream_reader, client_writer, state),
+            return_exceptions=True,
+        )
     except (OSError, asyncio.TimeoutError):
-        client_writer.close()
-        return
-
-    await asyncio.gather(
-        pipe(client_reader, upstream_writer),
-        pipe(upstream_reader, client_writer),
-        return_exceptions=True,
-    )
+        pass
+    finally:
+        for w in (upstream_writer, client_writer):
+            if w is not None:
+                try:
+                    w.close()
+                except OSError:
+                    pass
 
 
 async def serve(args: argparse.Namespace) -> None:

@@ -179,18 +179,15 @@ func vpnFilter(ipv6 bool, permit bool, weight uint64, app string, prefix netip.P
 	return spec
 }
 
-// Keep Mac-local traffic in the USB attachment policy, independent of
-// Wintun, and prevent existing application USB grants from forwarding via Mac.
+// Keep Mac-local traffic in its own WFP sublayer, independent of per-app
+// USB gateway default-deny and Wintun, while preventing USB-granted apps from
+// forwarding non-local traffic via the Mac peer.
 func macAttachmentVPNPolicy(luid uint64, shared bool, self string) []Specification {
+	if shared {
+		return nil
+	}
 	mac := netip.PrefixFrom(netip.MustParseAddr(vpntunnel.MacUSBIP), 32)
 	var specs []Specification
-	for _, layer := range applicationLayers[:2] {
-		specs = append(specs, Specification{Layer: layer, LUID: luid, InterfaceField: localInterface, Permit: true,
-			vpn: vpnScope{weight: 400, prefix: mac, attachment: true, sourceUSB: true}})
-	}
-	if shared {
-		return specs
-	}
 	for _, field := range []string{nextHopInterface, arrivalInterface} {
 		local := Specification{Layer: applicationLayers[0], LUID: luid, InterfaceField: field, Permit: true,
 			vpn: vpnScope{weight: 400, prefix: mac, attachment: true, sourceUSB: true}}

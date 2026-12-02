@@ -51,8 +51,13 @@ func startInternet(ctx context.Context) func() {
 	currentInternet.Store(rt)
 	go dependencies.Default.Refresh()
 	done := make(chan struct{})
+	var observeWG sync.WaitGroup
+	var observing atomic.Bool
 	go func() {
-		defer close(done)
+		defer func() {
+			observeWG.Wait()
+			close(done)
+		}()
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
@@ -64,14 +69,25 @@ func startInternet(ctx context.Context) func() {
 				if s.Plan == nil {
 					continue
 				}
-				check, cancel := context.WithTimeout(run, 5*time.Second)
-				rt.manager.Observe(check, b.Observation())
-				cancel()
-				s = rt.manager.Snapshot()
-				if s.Plan != nil && (s.State == "ready" || s.State == "waiting_client") {
-					if e := b.Renew(*s.Plan); e != nil {
-						_ = rt.manager.Disable(context.Background())
+				if s.State == "ready" || s.State == "waiting_client" {
+					if err := rt.manager.Renew(func(p internet.Plan) error {
+						if !b.FastHealthy(p) {
+							return errors.New("INTERNET_UPSTREAM_OR_HOST_UNHEALTHY")
+						}
+						return b.Renew(p)
+					}); err != nil {
+						continue
 					}
+				}
+				if observing.CompareAndSwap(false, true) {
+					observeWG.Add(1)
+					go func() {
+						defer observeWG.Done()
+						defer observing.Store(false)
+						check, stopCheck := context.WithTimeout(run, 15*time.Second)
+						defer stopCheck()
+						rt.manager.Observe(check, b.Observation())
+					}()
 				}
 			}
 		}

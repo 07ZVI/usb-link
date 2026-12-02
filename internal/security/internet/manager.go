@@ -116,6 +116,27 @@ func (m *Manager) Disable(ctx context.Context) error {
 	defer m.mu.Unlock()
 	return m.disableLocked(ctx)
 }
+
+// Renew invokes renew under m.mu only while the current plan is active and
+// authorized, preventing a concurrent Disable from having its lease revocation
+// overwritten by an in-flight renewal.
+func (m *Manager) Renew(renew func(Plan) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state.Plan == nil || (m.state.State != "ready" && m.state.State != "waiting_client") {
+		return nil
+	}
+	p := *m.state.Plan
+	r, i, l, valid := m.Authorize()
+	if !valid || r != p.Root || i != p.HostIndex || l != p.HostLUID {
+		return m.disableLocked(context.Background())
+	}
+	if err := renew(p); err != nil {
+		_ = m.disableLocked(context.Background())
+		return err
+	}
+	return nil
+}
 func (m *Manager) disableLocked(ctx context.Context) error {
 	if m.state.Plan == nil {
 		m.state = Status{State: "off"}
@@ -146,16 +167,32 @@ func (m *Manager) disableLocked(ctx context.Context) error {
 }
 func (m *Manager) Observe(ctx context.Context, o routing.Observation) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.state.Plan == nil {
+		m.mu.Unlock()
 		return
 	}
 	if m.state.State != "ready" && m.state.State != "waiting_client" {
+		m.mu.Unlock()
 		return
 	}
 	p := *m.state.Plan
 	r, i, l, valid := m.Authorize()
-	if !valid || r != p.Root || i != p.HostIndex || l != p.HostLUID || !m.backend.Healthy(ctx, p) {
+	if !valid || r != p.Root || i != p.HostIndex || l != p.HostLUID {
+		_ = m.disableLocked(context.Background())
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Unlock()
+
+	healthy := m.backend.Healthy(ctx, p)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state.Plan == nil || m.state.Plan.Epoch != p.Epoch || (m.state.State != "ready" && m.state.State != "waiting_client") {
+		return
+	}
+	r, i, l, valid = m.Authorize()
+	if !valid || r != p.Root || i != p.HostIndex || l != p.HostLUID || !healthy {
 		_ = m.disableLocked(context.Background())
 		return
 	}

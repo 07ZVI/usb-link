@@ -29,6 +29,9 @@ type Specification struct {
 
 var sharedHostLUID atomic.Uint64
 
+// SetSharedHostLUID must be set before attaching interfaces (and cleared only
+// after detaching them), because Manager.attach samples sharedHostLUID when
+// installing per-attachment BasePolicy and the Mac VPN guardSub sublayer.
 func SetSharedHostLUID(luid uint64) { sharedHostLUID.Store(luid) }
 
 var applicationLayers = []string{"{c38d57d1-05a7-4c33-904f-7fbceee60e82}", "{e1cd9fe7-f4b5-4273-96c0-592e487b8650}", "{4a72393b-319f-44bc-84c3-ba54dcb3b6b4}", "{a3b42c97-9f04-4672-b87e-cee9c483257f}"}

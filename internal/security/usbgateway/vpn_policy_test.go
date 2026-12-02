@@ -108,29 +108,33 @@ func TestVPNStatusRedactionAndPasswordPreservation(t *testing.T) {
 }
 
 func TestMacLocalPolicyIsIndependentOfVPNAndUSBUplinkIsCoreOnly(t *testing.T) {
-	for _, shared := range []bool{true, false} {
-		guards, local := 0, 0
-		for _, s := range macAttachmentVPNPolicy(42, shared, "core.exe") {
-			if s.LUID != 42 || !s.vpn.attachment {
-				t.Fatalf("unscoped attachment filter: %+v", s)
+	if specs := macAttachmentVPNPolicy(42, true, "core.exe"); len(specs) != 0 {
+		t.Fatalf("shared host should not install attachment guard permits: %+v", specs)
+	}
+	guards, local := 0, 0
+	for _, s := range macAttachmentVPNPolicy(42, false, "core.exe") {
+		if s.LUID != 42 || !s.vpn.attachment {
+			t.Fatalf("unscoped attachment filter: %+v", s)
+		}
+		if s.InterfaceField == localInterface {
+			t.Fatalf("attachment guard must not use localInterface (would bypass BasePolicy): %+v", s)
+		}
+		switch {
+		case !s.Permit:
+			guards++
+		case s.vpn.prefix.IsValid():
+			local++
+			if s.vpn.prefix.String() != "10.6.9.2/32" || s.Application != "" || !s.vpn.sourceUSB {
+				t.Fatalf("local bypass is wider than the Mac peer: %+v", s)
 			}
-			switch {
-			case !s.Permit:
-				guards++
-			case s.vpn.prefix.IsValid():
-				local++
-				if s.vpn.prefix.String() != "10.6.9.2/32" || s.Application != "" || !s.vpn.sourceUSB {
-					t.Fatalf("local bypass is wider than the Mac peer: %+v", s)
-				}
-			default:
-				if s.Application != "core.exe" || !s.vpn.sourceUSB {
-					t.Fatalf("non-core USB uplink permit: %+v", s)
-				}
+		default:
+			if s.Application != "core.exe" || !s.vpn.sourceUSB {
+				t.Fatalf("non-core USB uplink permit: %+v", s)
 			}
 		}
-		if local < 2 || (guards == 0) != shared {
-			t.Fatalf("missing local or USB guard filters: shared=%t local=%d guards=%d", shared, local, guards)
-		}
+	}
+	if local != 2 || guards != 2 {
+		t.Fatalf("missing local or USB guard filters: local=%d guards=%d", local, guards)
 	}
 	if s := vpnFilter(true, false, 100, "", netip.Prefix{}, 0, 53, 17); s.Layer != applicationLayers[2] {
 		t.Fatalf("IPv6 DNS block attached to the wrong WFP layer: %+v", s)

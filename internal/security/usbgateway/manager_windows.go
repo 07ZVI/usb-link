@@ -37,13 +37,15 @@ type configuration struct {
 	Journals  []journal               `json:"journals"`
 }
 type attachment struct {
-	sub    windows.GUID
-	luid   uint64
-	keys   []windows.GUID
-	base   map[uint64]bool
-	permit map[string][]windows.GUID
-	core   map[string]bool
-	peer   string
+	sub       windows.GUID
+	guardSub  windows.GUID
+	luid      uint64
+	keys      []windows.GUID
+	guardKeys []windows.GUID
+	base      map[uint64]bool
+	permit    map[string][]windows.GUID
+	core      map[string]bool
+	peer      string
 }
 type Manager struct {
 	mu                   sync.Mutex
@@ -338,12 +340,13 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 		}
 		baseSpecs = append(baseSpecs, nativeSMB...)
 	}
-	if peer == AppNetworkMacIP || luid == sharedHostLUID.Load() {
+	var guardSpecs []Specification
+	if peer == AppNetworkMacIP && luid != sharedHostLUID.Load() {
 		self, err := os.Executable()
 		if err != nil {
 			return nil, err
 		}
-		baseSpecs = append(baseSpecs, macAttachmentVPNPolicy(luid, luid == sharedHostLUID.Load(), self)...)
+		guardSpecs = macAttachmentVPNPolicy(luid, false, self)
 	}
 	permitTemplate, _ := PermitPolicy(luid, "template")
 	permitCount := len(permitTemplate)
@@ -356,9 +359,29 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 		a.keys = append(a.keys, key)
 		keys = append(keys, key.String())
 	}
+	var guardKeyStrings []string
+	if len(guardSpecs) > 0 {
+		guardSub, e := randomGUID()
+		if e != nil {
+			return nil, e
+		}
+		a.guardSub = guardSub
+		for range guardSpecs {
+			key, e := randomGUID()
+			if e != nil {
+				return nil, e
+			}
+			a.guardKeys = append(a.guardKeys, key)
+			guardKeyStrings = append(guardKeyStrings, key.String())
+		}
+	}
+	savedJournals := len(m.conf.Journals)
 	m.conf.Journals = append(m.conf.Journals, journal{sub.String(), luid, keys})
+	if len(guardSpecs) > 0 {
+		m.conf.Journals = append(m.conf.Journals, journal{a.guardSub.String(), luid, guardKeyStrings})
+	}
 	if e = m.save(); e != nil {
-		m.conf.Journals = m.conf.Journals[:len(m.conf.Journals)-1]
+		m.conf.Journals = m.conf.Journals[:savedJournals]
 		return nil, e
 	}
 	e = commitThenVerify(func() error {
@@ -373,6 +396,16 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 				}
 				if spec.vpn.weight == 0 {
 					a.base[id] = true
+				}
+			}
+			if len(guardSpecs) > 0 {
+				if e := addSublayer(m.engine, a.guardSub); e != nil {
+					return e
+				}
+				for i, spec := range guardSpecs {
+					if _, e := addFilter(m.engine, a.guardKeys[i], a.guardSub, spec); e != nil {
+						return e
+					}
 				}
 			}
 			for j, g := range apps {
@@ -393,6 +426,11 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 				return e
 			}
 		}
+		for i, spec := range guardSpecs {
+			if e := verifyFilter(m.engine, a.guardKeys[i], a.guardSub, spec); e != nil {
+				return e
+			}
+		}
 		for j, g := range apps {
 			specs, _ := PermitPolicy(luid, g.Path)
 			for i, spec := range specs {
@@ -405,8 +443,10 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 	})
 	if e != nil {
 		m.problem = e.Error()
-		if recoveryErr := m.removeOwned(sub, keys); recoveryErr == nil {
-			m.conf.Journals = m.conf.Journals[:len(m.conf.Journals)-1]
+		mainRemoved := m.removeOwned(sub, keys) == nil
+		guardRemoved := len(guardSpecs) == 0 || m.removeOwned(a.guardSub, guardKeyStrings) == nil
+		if mainRemoved && guardRemoved {
+			m.conf.Journals = m.conf.Journals[:savedJournals]
 			if saveErr := m.save(); saveErr != nil {
 				m.problem = saveErr.Error()
 			}
@@ -414,7 +454,13 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 		// Return the exact failed attachment's durable cleanup obligation too.
 		// The host supervisor must resolve it before removing/rebuilding its host;
 		// a global gateway recovery would also disturb active USB attachments.
-		return func() error { return m.recoverFailedAttachment(sub, luid, keys) }, e
+		return func() error {
+			err := m.recoverFailedAttachment(sub, luid, keys)
+			if len(guardSpecs) > 0 {
+				err = errors.Join(err, m.recoverFailedAttachment(a.guardSub, luid, guardKeyStrings))
+			}
+			return err
+		}, e
 	}
 	m.links[luid] = a
 	_ = m.refreshSSHPermit()
@@ -425,7 +471,11 @@ func (m *Manager) attach(luid uint64, peer string, corePaths ...string) (func() 
 		}
 		// Detach may have removed the in-memory link before its durable save
 		// failed. Keep retrying this exact attachment's absence and receipt save.
-		return m.recoverFailedAttachment(sub, luid, keys)
+		err := m.recoverFailedAttachment(sub, luid, keys)
+		if len(guardSpecs) > 0 {
+			err = errors.Join(err, m.recoverFailedAttachment(a.guardSub, luid, guardKeyStrings))
+		}
+		return err
 	}, nil
 }
 
@@ -471,6 +521,12 @@ func (m *Manager) Detach(luid uint64) error {
 	if a == nil {
 		return nil
 	}
+	if permit := m.sshTempPermit; permit != nil && (permit.luid == luid || luid == sharedHostLUID.Load()) {
+		if err := m.closeSSHTempPermit(); err != nil {
+			m.sshProblem = err
+			return err
+		}
+	}
 	if permit := m.sshPermit; permit != nil && (permit.luid == luid || luid == sharedHostLUID.Load()) {
 		if err := m.closeSSHPermit(); err != nil {
 			m.sshProblem = err
@@ -493,10 +549,20 @@ func (m *Manager) Detach(luid uint64) error {
 		m.problem = e.Error()
 		return e
 	}
+	if a.guardSub != (windows.GUID{}) {
+		guardKeys := make([]string, 0, len(a.guardKeys))
+		for _, key := range a.guardKeys {
+			guardKeys = append(guardKeys, key.String())
+		}
+		if e := m.removeOwned(a.guardSub, guardKeys); e != nil {
+			m.problem = e.Error()
+			return e
+		}
+	}
 	delete(m.links, luid)
 	next := []journal{}
 	for _, j := range m.conf.Journals {
-		if j.Sublayer != a.sub.String() {
+		if j.Sublayer != a.sub.String() && (a.guardSub == (windows.GUID{}) || j.Sublayer != a.guardSub.String()) {
 			next = append(next, j)
 		}
 	}

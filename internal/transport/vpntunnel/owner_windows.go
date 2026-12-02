@@ -122,17 +122,50 @@ func (o *Owners) Lookup(ctx context.Context, flow Flow) (Owner, error) {
 }
 
 func ownerPID(flow Flow) (uint32, error) {
-	proc, class, stride := tcpOwners, uintptr(5), 24 // TCP_TABLE_OWNER_PID_ALL
+	proc, class, stride4, stride6 := tcpOwners, uintptr(5), tcp4RowStride, tcp6RowStride // TCP_TABLE_OWNER_PID_ALL
 	if flow.Protocol == "udp" {
-		proc, class, stride = udpOwners, 1, 12 // UDP_TABLE_OWNER_PID
+		proc, class, stride4, stride6 = udpOwners, 1, udp4RowStride, udp6RowStride // UDP_TABLE_OWNER_PID
 	}
 	if err := proc.Find(); err != nil {
 		return 0, err
 	}
+	pid4, err := queryOwnerTable(proc, windows.AF_INET, class, stride4, flow, matchOwnerV4)
+	if err != nil {
+		return 0, err
+	}
+	// Only fall back to AF_INET6 when no AF_INET owner was found: UDP
+	// AF_INET6 sockets default to IPV6_V6ONLY=1 and can bind [::]:port
+	// independently of AF_INET, and an active IPv4 TCP 4-tuple cannot belong
+	// to a different dual-stack AF_INET6 socket simultaneously.
+	if pid4 != 0 {
+		return pid4, nil
+	}
+	pid6, err := queryOwnerTable(proc, windows.AF_INET6, class, stride6, flow, matchOwnerV6)
+	if err != nil {
+		if err == windows.ERROR_NOT_SUPPORTED || err == windows.WSAEAFNOSUPPORT || err == windows.ERROR_NOT_FOUND || err == windows.ERROR_NO_DATA {
+			pid6 = 0
+		} else {
+			return 0, err
+		}
+	}
+	pid := pid4
+	if pid6 != 0 {
+		pid, err = mergeOwnerCandidate(pid, pid6)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if pid == 0 {
+		return 0, fmt.Errorf("VPN_OWNER_UNAVAILABLE")
+	}
+	return pid, nil
+}
+
+func queryOwnerTable(proc *windows.LazyProc, family uintptr, class uintptr, stride int, flow Flow, match func([]byte, Flow, int) (uint32, error)) (uint32, error) {
 	size := uint32(16 * 1024)
 	for tries := 0; tries < 4 && size >= 4 && size <= 8<<20; tries++ {
 		b := make([]byte, size)
-		rc, _, _ := proc.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&size)), 0, windows.AF_INET, class, 0)
+		rc, _, _ := proc.Call(uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&size)), 0, family, class, 0)
 		if rc == uintptr(windows.ERROR_INSUFFICIENT_BUFFER) {
 			continue
 		}
@@ -143,38 +176,7 @@ func ownerPID(flow Flow) (uint32, error) {
 		if rows > (len(b)-4)/stride {
 			break
 		}
-		return matchOwner(b[4:4+rows*stride], flow, stride)
+		return match(b[4:4+rows*stride], flow, stride)
 	}
 	return 0, fmt.Errorf("VPN_OWNER_UNAVAILABLE")
-}
-
-func matchOwner(table []byte, flow Flow, stride int) (uint32, error) {
-	local, remote := flow.Local.Addr().As4(), flow.Remote.Addr().As4()
-	var pid uint32
-	for len(table) >= stride {
-		row := table[:stride]
-		table = table[stride:]
-		offset := 0
-		if stride == 24 {
-			// Exclude listeners, closed/deleted endpoints and old TIME_WAIT rows.
-			state := binary.LittleEndian.Uint32(row[:4])
-			if state < 3 || state >= 11 || [4]byte(row[12:16]) != remote || binary.BigEndian.Uint16(row[16:18]) != flow.Remote.Port() {
-				continue
-			}
-			offset = 4
-		}
-		address := [4]byte(row[offset : offset+4])
-		if (address != local && (stride != 12 || address != [4]byte{})) || binary.BigEndian.Uint16(row[offset+4:offset+6]) != flow.Local.Port() {
-			continue
-		}
-		candidate := binary.LittleEndian.Uint32(row[stride-4:])
-		if candidate == 0 || (pid != 0 && pid != candidate) {
-			return 0, fmt.Errorf("VPN_OWNER_UNAVAILABLE")
-		}
-		pid = candidate
-	}
-	if pid == 0 {
-		return 0, fmt.Errorf("VPN_OWNER_UNAVAILABLE")
-	}
-	return pid, nil
 }

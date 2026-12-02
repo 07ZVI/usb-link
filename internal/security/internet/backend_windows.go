@@ -26,11 +26,14 @@ import (
 )
 
 type WindowsBackend struct {
-	Directory string
-	Host      func() (usbaddress.InterfaceProof, bool)
-	Safe      func(string) error
-	mu        sync.Mutex
-	last      []Upstream
+	Directory    string
+	Host         func() (usbaddress.InterfaceProof, bool)
+	Safe         func(string) error
+	mu           sync.Mutex
+	last         []Upstream
+	healthMu     sync.Mutex
+	healthyEpoch string
+	healthyUntil time.Time
 }
 
 const preflightScript = `$ErrorActionPreference='Stop';if(-not(Get-Command New-NetNat -ErrorAction SilentlyContinue)){throw 'INTERNET_WINNAT_UNAVAILABLE'};if(@(Get-NetNat).Count -ne 0){throw 'INTERNET_EXISTING_NAT_CONFLICT'};$share=New-Object -ComObject HNetCfg.HNetShare;foreach($c in $share.EnumEveryConnection){if($share.INetSharingConfigurationForINetConnection($c).SharingEnabled){throw 'INTERNET_EXISTING_ICS_CONFLICT'}};$hot=$false;try{[void][Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime];[void][Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime];$cp=[Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile();if($cp){$hot=@(1,3) -contains [int][Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($cp).TetheringOperationalState}}catch{};if($hot){throw 'INTERNET_MOBILE_HOTSPOT_CONFLICT'};$routes=@(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0'|Where-Object{$_.NextHop -ne '0.0.0.0'}|Sort-Object @{Expression={$_.RouteMetric+(Get-NetIPInterface -AddressFamily IPv4 -InterfaceIndex $_.InterfaceIndex).InterfaceMetric}});$result=@();foreach($r in $routes){$i=Get-NetIPInterface -AddressFamily IPv4 -InterfaceIndex $r.InterfaceIndex;$a=Get-NetAdapter | Where-Object {$_.ifIndex -eq $r.InterfaceIndex};if($a.Status -ne 'Up' -or $a.Name -like 'USB Link*'){continue};$dns=@((Get-DnsClientServerAddress -AddressFamily IPv4 -InterfaceIndex $a.ifIndex).ServerAddresses);if($dns.Count -eq 0){continue};$excluded=@(Get-NetRoute -AddressFamily IPv4|Where-Object{$_.NextHop -eq '0.0.0.0' -and $_.DestinationPrefix -ne '0.0.0.0/0'}|Select-Object -ExpandProperty DestinationPrefix -Unique);$result+=@{index=[uint32]$a.ifIndex;name=$a.Name;dns=$dns;excluded=$excluded;original_forwarding=($i.Forwarding -eq 'Enabled')}};ConvertTo-Json -Depth 4 -Compress -InputObject @($result)`
@@ -220,7 +223,39 @@ func (b *WindowsBackend) Create(ctx context.Context, p Plan) error {
 	}
 	return e
 }
+func (b *WindowsBackend) invalidateHealthy(epoch string) {
+	b.healthMu.Lock()
+	if epoch == "" || b.healthyEpoch == epoch {
+		b.healthyEpoch = ""
+		b.healthyUntil = time.Time{}
+	}
+	b.healthMu.Unlock()
+}
+func (b *WindowsBackend) fastHealthyPlan(p Plan) (Plan, bool) {
+	saved, err := b.nativePlan(p)
+	if err != nil {
+		return Plan{}, false
+	}
+	p = saved
+	var luid uint64
+	if interfaceLUID(p.HostIndex, &luid) != nil || luid != p.HostLUID {
+		return Plan{}, false
+	}
+	if interfaceLUID(p.Upstream.Index, &luid) != nil || luid != p.Upstream.LUID {
+		return Plan{}, false
+	}
+	upRow := windows.MibIfRow2{InterfaceLuid: p.Upstream.LUID}
+	if windows.GetIfEntry2Ex(windows.MibIfEntryNormal, &upRow) != nil || upRow.InterfaceIndex != p.Upstream.Index || upRow.OperStatus != windows.IfOperStatusUp {
+		return Plan{}, false
+	}
+	return p, true
+}
+func (b *WindowsBackend) FastHealthy(p Plan) bool {
+	_, ok := b.fastHealthyPlan(p)
+	return ok
+}
 func (b *WindowsBackend) Close(ctx context.Context, p Plan) error {
+	b.invalidateHealthy("")
 	saved, err := b.nativePlan(p)
 	if err != nil {
 		return err
@@ -244,27 +279,35 @@ func (b *WindowsBackend) Close(ctx context.Context, p Plan) error {
 	return e
 }
 func (b *WindowsBackend) Clear(p Plan) error {
+	b.invalidateHealthy("")
 	if e := os.Remove(filepath.Join(b.Directory, "internet-journal.json")); e != nil && !os.IsNotExist(e) {
 		return e
 	}
 	return nil
 }
 func (b *WindowsBackend) Healthy(ctx context.Context, p Plan) bool {
-	saved, err := b.nativePlan(p)
-	if err != nil {
+	saved, ok := b.fastHealthyPlan(p)
+	if !ok {
+		b.invalidateHealthy(p.Epoch)
 		return false
 	}
 	p = saved
+	b.healthMu.Lock()
+	if b.healthyEpoch == p.Epoch && time.Now().Before(b.healthyUntil) {
+		b.healthMu.Unlock()
+		return true
+	}
+	b.healthMu.Unlock()
 
-	var luid uint64
-	if interfaceLUID(p.HostIndex, &luid) != nil || luid != p.HostLUID {
+	if _, e := b.run(ctx, dnsFirewallScript+dnsFirewallVerify+";"+healthyScript, &p); e != nil {
+		b.invalidateHealthy(p.Epoch)
 		return false
 	}
-	if interfaceLUID(p.Upstream.Index, &luid) != nil || luid != p.Upstream.LUID {
-		return false
-	}
-	_, e := b.run(ctx, dnsFirewallScript+dnsFirewallVerify+";"+healthyScript, &p)
-	return e == nil
+	b.healthMu.Lock()
+	b.healthyEpoch = p.Epoch
+	b.healthyUntil = time.Now().Add(10 * time.Second)
+	b.healthMu.Unlock()
+	return true
 }
 func (b *WindowsBackend) Recover(ctx context.Context) error {
 	if e := b.write("internet-session.json", routing.Lease{}); e != nil {
@@ -450,6 +493,9 @@ func startTCPDNS(p Plan) (func(), error) {
 				if _, e := io.ReadFull(client, q); e != nil || q[2]&0x80 != 0 {
 					return
 				}
+				req := make([]byte, 2+len(q))
+				binary.BigEndian.PutUint16(req[:2], uint16(len(q)))
+				copy(req[2:], q)
 				ctx, stop := context.WithTimeout(lifetime, 3*time.Second)
 				defer stop()
 				dialer := upstreamDialer(p.Upstream.Index)
@@ -459,15 +505,16 @@ func startTCPDNS(p Plan) (func(), error) {
 						continue
 					}
 					conn.SetDeadline(time.Now().Add(3 * time.Second))
-					_, e = conn.Write(append(header, q...))
+					var respHeader [2]byte
+					_, e = conn.Write(req)
 					if e == nil {
-						_, e = io.ReadFull(conn, header)
+						_, e = io.ReadFull(conn, respHeader[:])
 					}
 					if e != nil {
 						conn.Close()
 						continue
 					}
-					size := int(binary.BigEndian.Uint16(header))
+					size := int(binary.BigEndian.Uint16(respHeader[:]))
 					if size < 12 {
 						conn.Close()
 						continue
@@ -476,7 +523,10 @@ func startTCPDNS(p Plan) (func(), error) {
 					_, e = io.ReadFull(conn, answer)
 					conn.Close()
 					if e == nil && answer[0] == q[0] && answer[1] == q[1] && answer[2]&0x80 != 0 {
-						_, _ = client.Write(append(header, answer...))
+						reply := make([]byte, 2+len(answer))
+						copy(reply[:2], respHeader[:])
+						copy(reply[2:], answer)
+						_, _ = client.Write(reply)
 						return
 					}
 				}

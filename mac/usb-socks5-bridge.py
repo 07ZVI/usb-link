@@ -8,6 +8,19 @@ import socket
 import struct
 
 
+FULL_DUPLEX_IDLE_SECONDS = 3600
+HALF_CLOSE_IDLE_SECONDS = 300
+
+
+def enable_keepalive(writer: asyncio.StreamWriter) -> None:
+    sock = writer.get_extra_info("socket")
+    if sock is not None:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        except OSError:
+            pass
+
+
 def forbidden_target_ip(ip_obj: ipaddress._BaseAddress) -> bool:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
@@ -17,26 +30,76 @@ def forbidden_target_ip(ip_obj: ipaddress._BaseAddress) -> bool:
     return ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast
 
 
-async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+class RelayState:
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.last_activity = loop.time()
+        self.half_closed = asyncio.Event()
+
+    def touch(self) -> None:
+        self.last_activity = self.loop.time()
+
+
+async def _cancel_task(task) -> None:
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
+async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, state: RelayState) -> None:
+    read_task = None
+    half_task = None
     try:
         while True:
-            chunk = await reader.read(65536)
+            read_task = asyncio.create_task(reader.read(65536))
+            while not read_task.done():
+                if state.half_closed.is_set():
+                    await asyncio.wait_for(asyncio.shield(read_task), timeout=HALF_CLOSE_IDLE_SECONDS)
+                    break
+                remaining = FULL_DUPLEX_IDLE_SECONDS - (state.loop.time() - state.last_activity)
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
+                half_task = asyncio.create_task(state.half_closed.wait())
+                await asyncio.wait(
+                    {read_task, half_task},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                await _cancel_task(half_task)
+                half_task = None
+            chunk = await read_task
+            read_task = None
             if not chunk:
-                break
+                state.half_closed.set()
+                if writer.can_write_eof():
+                    writer.write_eof()
+                return
+            state.touch()
             writer.write(chunk)
-            await writer.drain()
-    except (OSError, asyncio.CancelledError):
-        pass
-    finally:
+            await asyncio.wait_for(writer.drain(), timeout=HALF_CLOSE_IDLE_SECONDS)
+            state.touch()
+    except asyncio.CancelledError:
         try:
             writer.close()
         except OSError:
             pass
+        raise
+    except (OSError, asyncio.TimeoutError):
+        try:
+            writer.close()
+        except OSError:
+            pass
+    finally:
+        await _cancel_task(half_task)
+        await _cancel_task(read_task)
 
 
 async def open_outbound(host: str, port: int):
     try:
-        ip_obj = ipaddress.ip_address(host)
+        ip_obj = ipaddress.ip_address(host.split("%")[0])
     except ValueError:
         loop = asyncio.get_running_loop()
         infos = await asyncio.wait_for(
@@ -45,7 +108,7 @@ async def open_outbound(host: str, port: int):
         )
         last_err = None
         for family, _, _, _, sockaddr in infos:
-            addr_ip = ipaddress.ip_address(sockaddr[0])
+            addr_ip = ipaddress.ip_address(sockaddr[0].split("%")[0])
             if forbidden_target_ip(addr_ip):
                 continue
             try:
@@ -142,22 +205,23 @@ async def handle_client(
         client_writer.write(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
         await client_writer.drain()
 
+        enable_keepalive(client_writer)
+        enable_keepalive(upstream_writer)
+        state = RelayState(asyncio.get_running_loop())
         await asyncio.gather(
-            pipe(client_reader, upstream_writer),
-            pipe(upstream_reader, client_writer),
+            pipe(client_reader, upstream_writer, state),
+            pipe(upstream_reader, client_writer, state),
             return_exceptions=True,
         )
     except (asyncio.IncompleteReadError, asyncio.TimeoutError, UnicodeDecodeError, OSError):
-        try:
-            client_writer.close()
-        except OSError:
-            pass
+        pass
     finally:
-        if upstream_writer is not None:
-            try:
-                upstream_writer.close()
-            except OSError:
-                pass
+        for w in (upstream_writer, client_writer):
+            if w is not None:
+                try:
+                    w.close()
+                except OSError:
+                    pass
 
 
 async def serve(args: argparse.Namespace) -> None:

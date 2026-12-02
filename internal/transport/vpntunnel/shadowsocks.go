@@ -271,7 +271,7 @@ func (s *ssStreamConn) readChunk() error {
 	}
 	nextSSNonce(&s.recvNonce)
 	size := int(binary.BigEndian.Uint16(cleartext))
-	if size > ssChunkMax {
+	if size == 0 || size > ssChunkMax {
 		return errSSFrame
 	}
 	frame := s.readFrame[:size+ssTagSize]
