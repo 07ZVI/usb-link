@@ -27,6 +27,9 @@ type Server struct {
 // The first eligible request fixes the Ethernet identity for this attachment;
 // established is the bridge's independently learned ARP identity, if present.
 func (s *Server) Handle(frame []byte, established [6]byte, now time.Time) (reply []byte, accepted bool, failure string) {
+	if len(frame) < 42 || frame[12] != 8 || frame[13] != 0 || frame[23] != 17 {
+		return
+	}
 	e, err := ncm.ParseEthernet(frame)
 	if err != nil || e.Type != 0x800 || (e.Destination != broadcastMAC && e.Destination != ncm.ProbeMAC) || e.Source == [6]byte{} || e.Source[0]&1 != 0 || e.Source == ncm.ProbeMAC {
 		return

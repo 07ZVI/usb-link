@@ -357,6 +357,7 @@ func (s *Server) transfer(w http.ResponseWriter, q *http.Request, r *session, up
 	// Serialize renewal with cancellation: a late renewal must never undo the
 	// immediate deadline that wakes a blocked read/write on cancel or expiry.
 	var deadlineMu sync.Mutex
+	var lastRenew time.Time
 	renew := func() error {
 		deadlineMu.Lock()
 		defer deadlineMu.Unlock()
@@ -366,7 +367,12 @@ func (s *Server) transfer(w http.ResponseWriter, q *http.Request, r *session, up
 		if err := q.Context().Err(); err != nil {
 			return err
 		}
-		deadline := time.Now().Add(StallTimeout)
+		now := time.Now()
+		if up && !lastRenew.IsZero() && now.Sub(lastRenew) < 250*time.Millisecond {
+			return nil
+		}
+		lastRenew = now
+		deadline := now.Add(StallTimeout)
 		if deadline.After(r.expires) {
 			deadline = r.expires
 		}

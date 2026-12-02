@@ -165,6 +165,113 @@ func TestDescriptorAndParameters(t *testing.T) {
 		t.Fatal("zero divisor accepted")
 	}
 }
+func TestDecodeOutOfOrderOverlapAndPaddingZeroing(t *testing.T) {
+	// Out-of-order datagrams must still be validated for overlap.
+	p := params()
+	b, err := Encode([][]byte{make([]byte, 60), make([]byte, 60)}, 7, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ndp := int(le.Uint16(b[10:]))
+	// Swap the two datagram entries so they are out of order, then make them overlap.
+	off0, len0 := le.Uint16(b[ndp+8:]), le.Uint16(b[ndp+10:])
+	off1, len1 := le.Uint16(b[ndp+12:]), le.Uint16(b[ndp+14:])
+	le.PutUint16(b[ndp+8:], off1)
+	le.PutUint16(b[ndp+10:], len1)
+	le.PutUint16(b[ndp+12:], off0)
+	le.PutUint16(b[ndp+14:], len0)
+	if _, err := Decode(b); err != nil {
+		t.Fatalf("disjoint out-of-order datagrams rejected: %v", err)
+	}
+	le.PutUint16(b[ndp+8:], off0+10)
+	if _, err := Decode(b); err == nil {
+		t.Fatal("overlapping out-of-order datagrams accepted")
+	}
+
+	// EncodeInto into dirty buffer must zero header/NDP and inter-frame alignment padding.
+	dirty := make([]byte, 16384)
+	for i := range dirty {
+		dirty[i] = 0xAA
+	}
+	fs := [][]byte{bytes.Repeat([]byte{0x11}, 61), bytes.Repeat([]byte{0x22}, 63)}
+	out, err := EncodeInto(dirty[:0], fs, 9, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(out)
+	if err != nil || len(decoded.Frames) != 2 || !bytes.Equal(decoded.Frames[0], fs[0]) || !bytes.Equal(decoded.Frames[1], fs[1]) {
+		t.Fatalf("dirty EncodeInto decode failed: %v", err)
+	}
+	ndpOff := int(le.Uint16(out[10:]))
+	firstOff := int(le.Uint16(out[ndpOff+8:]))
+	secondOff := int(le.Uint16(out[ndpOff+12:]))
+	for i := firstOff + len(fs[0]); i < secondOff; i++ {
+		if out[i] != 0 {
+			t.Fatalf("padding byte at %d not zeroed: %x", i, out[i])
+		}
+	}
+}
+
+func TestEncodeIPv4IntoMatchesEncodeInto(t *testing.T) {
+	p := params()
+	dstMAC := [6]byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
+	srcMAC := [6]byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x02}
+	pkt1 := bytes.Repeat([]byte{0x45}, 1500)
+	pkt2 := bytes.Repeat([]byte{0x46}, 9000)
+	frames := [][]byte{Frame(dstMAC, srcMAC, 0x800, pkt1), Frame(dstMAC, srcMAC, 0x800, pkt2)}
+	want, err := EncodeInto(nil, frames, 42, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := make([]byte, 0, 16384)
+	got, err := EncodeIPv4Into(dst, dstMAC, srcMAC, [][]byte{pkt1, pkt2}, 42, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("EncodeIPv4Into output mismatch")
+	}
+}
+
+func BenchmarkEncodeIntoAndDecode(b *testing.B) {
+	p := params()
+	frame := make([]byte, 1514)
+	frames := [][]byte{frame, frame, frame, frame, frame, frame, frame, frame}
+	pkt := make([]byte, 1500)
+	packets := [][]byte{pkt, pkt, pkt, pkt, pkt, pkt, pkt, pkt}
+	dstMAC := [6]byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
+	srcMAC := [6]byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x02}
+	dst := make([]byte, 0, 16384)
+	encoded, err := EncodeInto(dst, frames, 1, p)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("EncodeInto", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := EncodeInto(dst, frames, uint16(i), p); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("EncodeIPv4Into", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := EncodeIPv4Into(dst, dstMAC, srcMAC, packets, uint16(i), p); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("Decode", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := Decode(encoded); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 func FuzzDecode(f *testing.F) {
 	b, _ := Encode([][]byte{make([]byte, 60)}, 1, params())
 	f.Add(b)

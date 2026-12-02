@@ -8,7 +8,7 @@ type Pool struct {
 }
 
 var sizes = [5]int{2048, 16384, 32768, 65536, 131072}
-var depths = [5]int{64, 128, 64, 16, 4}
+var depths = [5]int{64, 128, 128, 16, 4}
 
 func New() *Pool {
 	p := new(Pool)

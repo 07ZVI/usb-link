@@ -143,6 +143,19 @@ func (w *Writer) Submit(ctx context.Context, b []byte) error {
 	if len(w.slots) == 0 || len(b) == 0 || len(b) > len(w.slots[0].request.Buffer) {
 		return fmt.Errorf("invalid pipelined write length")
 	}
+	return w.SubmitInto(ctx, func(dst []byte) ([]byte, error) {
+		dst = dst[:len(b)]
+		copy(dst, b)
+		return dst, nil
+	})
+}
+
+// SubmitInto acquires a free write slot and invokes fill with that slot's
+// pinned buffer so callers can encode directly without an intermediate copy.
+func (w *Writer) SubmitInto(ctx context.Context, fill func(dst []byte) ([]byte, error)) error {
+	if len(w.slots) == 0 {
+		return fmt.Errorf("invalid pipelined write length")
+	}
 	if err := w.Poll(ctx); err != nil {
 		return err
 	}
@@ -159,21 +172,30 @@ func (w *Writer) Submit(ctx context.Context, b []byte) error {
 	if r.pending {
 		return fmt.Errorf("write slot still owned by USB")
 	}
-	copy(r.Buffer, b)
+	filled, err := fill(r.Buffer[:0])
+	if err != nil {
+		return err
+	}
+	if len(filled) == 0 || len(filled) > len(r.Buffer) {
+		return fmt.Errorf("invalid pipelined write length")
+	}
+	if &filled[0] != &r.Buffer[0] {
+		copy(r.Buffer, filled)
+	}
 	if err := windows.ResetEvent(r.Overlapped.HEvent); err != nil {
 		return err
 	}
 	r.Overlapped.Internal, r.Overlapped.InternalHigh = 0, 0
-	s.length, s.started = len(b), time.Now()
-	err := boolCall("WinUsb_WritePipe", w.device.Handle, uintptr(w.pipe), uintptr(unsafe.Pointer(&r.Buffer[0])), uintptr(len(b)), 0, uintptr(unsafe.Pointer(&r.Overlapped)))
+	s.length, s.started = len(filled), time.Now()
+	err = boolCall("WinUsb_WritePipe", w.device.Handle, uintptr(w.pipe), uintptr(unsafe.Pointer(&r.Buffer[0])), uintptr(s.length), 0, uintptr(unsafe.Pointer(&r.Overlapped)))
 	if err != nil && !isPending(err) {
 		return err
 	}
 	if w.DiagnosticSubmit != nil {
-		w.DiagnosticSubmit(r.Buffer[:len(b)], s.started)
+		w.DiagnosticSubmit(r.Buffer[:s.length], s.started)
 	}
 	if w.DiagnosticObserve != nil {
-		if mark := w.DiagnosticObserve(r.Buffer[:len(b)]); mark != nil {
+		if mark := w.DiagnosticObserve(r.Buffer[:s.length]); mark != nil {
 			s.observed = make(chan struct{})
 			done := s.observed
 			length := s.length

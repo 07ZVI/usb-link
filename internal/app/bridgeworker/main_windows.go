@@ -907,8 +907,10 @@ func run(dir string, l *log.Logger) (runErr error) {
 			for _, block := range blocks {
 				ingress.Datagrams.Add(uint64(len(block.Frames)))
 			}
-			for _, block := range blocks {
-				latencyprobe.MarkFrames(block.Frames, publishedPeer.Load().(bridge.Peer), true, "usb", usbReceivedAt)
+			if latencyprobe.Running() {
+				for _, block := range blocks {
+					latencyprobe.MarkFrames(block.Frames, publishedPeer.Load().(bridge.Peer), true, "usb", usbReceivedAt)
+				}
 			}
 			if e = device.Data.Submit(r, device.In.ID); e != nil {
 				for _, block := range blocks {
@@ -975,7 +977,9 @@ func run(dir string, l *log.Logger) (runErr error) {
 				fail(fmt.Errorf("Wintun receive: %w", e))
 				return
 			}
-			latencyprobe.Mark(b, false, "receive", time.Now())
+			if latencyprobe.Running() {
+				latencyprobe.Mark(b, false, "receive", time.Now())
+			}
 			select {
 			case fromTun <- b:
 			case <-ctx.Done():
@@ -1123,16 +1127,29 @@ func run(dir string, l *log.Logger) (runErr error) {
 					if e != nil {
 						return e
 					}
-					block, e := ncm.EncodeInto(encoded, frames[:n], sequence, device.Parameters)
+					if e = writer.SubmitInto(ctx, func(dst []byte) ([]byte, error) {
+						return ncm.EncodeInto(dst, frames[:n], sequence, device.Parameters)
+					}); e != nil {
+						return e
+					}
+					sequence++
+					frames = frames[n:]
+				}
+				return nil
+			},
+			WriteIP: func(p bridge.Peer, packets [][]byte) error {
+				for len(packets) > 0 {
+					n, e := batchSizes.LimitIPv4(packets)
 					if e != nil {
 						return e
 					}
-					encoded = block
-					sequence++
-					if e = writer.Submit(ctx, block); e != nil {
+					if e = writer.SubmitInto(ctx, func(dst []byte) ([]byte, error) {
+						return ncm.EncodeIPv4Into(dst, p.MAC, ncm.ProbeMAC, packets[:n], sequence, device.Parameters)
+					}); e != nil {
 						return e
 					}
-					frames = frames[n:]
+					sequence++
+					packets = packets[n:]
 				}
 				return nil
 			},
@@ -1149,6 +1166,32 @@ func run(dir string, l *log.Logger) (runErr error) {
 	defer arpTimer.Stop()
 	statsTimer := time.NewTicker(5 * time.Second)
 	defer statsTimer.Stop()
+	type statsLogRecord struct {
+		stats                        statistics
+		out                          txSnapshot
+		ingress                      map[string]any
+		peerMAC                      [6]byte
+		tunQueue, usbQueue, ctlQueue int
+	}
+	statsLogCh := make(chan statsLogRecord, 1)
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		defer exitOnPanic(l)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case rec := <-statsLogCh:
+				reportInterfaceOperations()
+				l.Printf("STATS %+v peer=%s", rec.stats, net.HardwareAddr(rec.peerMAC[:]))
+				if b, e := json.Marshal(rec.ingress); e == nil && len(b) <= 2048 {
+					l.Printf("IN_STATS %s", b)
+				}
+				l.Printf("TX_STATS submitted=%d completed=%d bytes=%d max_pending=%d backpressure_ms=%.3f completion_observed_max_ms=%.3f tun_queue=%d usb_queue=%d control_queue=%d independent_out=true", rec.out.submitted, rec.out.completed, rec.out.bytes, rec.out.maxPending, float64(rec.out.waitNanos)/1e6, float64(rec.out.completionNanos)/1e6, rec.tunQueue, rec.usbQueue, rec.ctlQueue)
+			}
+		}
+	}()
 	var diagnosticNonce string
 	var snapshot []byte
 	var snapshotAt time.Time
@@ -1211,13 +1254,11 @@ func run(dir string, l *log.Logger) (runErr error) {
 		case err = <-errorsCh:
 			return err
 		case <-statsTimer.C:
-			reportInterfaceOperations()
-			out := snapshotTX()
-			l.Printf("STATS %+v peer=%s", combinedStats(), net.HardwareAddr(peer.MAC[:]))
-			if b, e := json.Marshal(ingressReport()); e == nil && len(b) <= 2048 {
-				l.Printf("IN_STATS %s", b)
+			rec := statsLogRecord{stats: combinedStats(), out: snapshotTX(), ingress: ingressReport(), peerMAC: peer.MAC, tunQueue: len(fromTun), usbQueue: len(fromUSB), ctlQueue: len(controls)}
+			select {
+			case statsLogCh <- rec:
+			default:
 			}
-			l.Printf("TX_STATS submitted=%d completed=%d bytes=%d max_pending=%d backpressure_ms=%.3f completion_observed_max_ms=%.3f tun_queue=%d usb_queue=%d control_queue=%d independent_out=true", out.submitted, out.completed, out.bytes, out.maxPending, float64(out.waitNanos)/1e6, float64(out.completionNanos)/1e6, len(fromTun), len(fromUSB), len(controls))
 		case now := <-arpTimer.C:
 			if trial != nil {
 				if frame := trial.Tick(now); frame != nil {
@@ -1245,26 +1286,27 @@ func run(dir string, l *log.Logger) (runErr error) {
 				stats.USBReads++
 				for _, frame := range block.Frames {
 					if *profile == usbaddress.Unified {
-						priorACKs := dhcp.ACKs
-						reply, consumed, failure := dhcp.Handle(frame, peer.MAC, time.Now())
-						if dhcp.ACKs > priorACKs {
-							internet.ack()
-						}
-						if failure != "" {
-							return fmt.Errorf("%s", failure)
-						}
-						if consumed {
-							if err = send([][]byte{reply}); err != nil {
-								return err
+						if len(frame) >= 42 && frame[12] == 8 && frame[13] == 0 && frame[23] == 17 {
+							priorACKs := dhcp.ACKs
+							reply, consumed, failure := dhcp.Handle(frame, peer.MAC, time.Now())
+							if dhcp.ACKs > priorACKs {
+								internet.ack()
 							}
-							l.Printf("MAC_DHCP_COUNTERS discoveries=%d offers=%d acks=%d", dhcp.Discoveries, dhcp.Offers, dhcp.ACKs)
-							continue
+							if failure != "" {
+								return fmt.Errorf("%s", failure)
+							}
+							if consumed {
+								if err = send([][]byte{reply}); err != nil {
+									return err
+								}
+								l.Printf("MAC_DHCP_COUNTERS discoveries=%d offers=%d acks=%d", dhcp.Discoveries, dhcp.Offers, dhcp.ACKs)
+								continue
+							}
 						}
 						// After DHCP fixes a client identity, another Ethernet sender
 						// cannot acquire the bridge's fixed lease by using its IPv4.
 						if dhcp.MAC != [6]byte{} {
-							e, er := ncm.ParseEthernet(frame)
-							if er != nil || e.Source != dhcp.MAC {
+							if len(frame) < 14 || [6]byte(frame[6:12]) != dhcp.MAC {
 								drops.Add(bridge.DropDHCPSource)
 								stats.Dropped++
 								stats.Filtered++
@@ -1272,7 +1314,7 @@ func run(dir string, l *log.Logger) (runErr error) {
 							}
 						}
 					}
-					if trial != nil {
+					if trial != nil && !trial.Done {
 						proven, consumed := trial.Accept(frame)
 						if proven > 0 {
 							l.Printf("MTU_TRIAL_PROVEN mtu=%d replies=2 unfragmented=true", proven)
@@ -1292,42 +1334,46 @@ func run(dir string, l *log.Logger) (runErr error) {
 						l.Print("ARP_REPLY_SENT")
 					}
 					if ip != nil {
-						if reply, consumed := latencyprobe.Receive(ip); consumed {
-							if reply != nil {
-								frame, e := peer.FromWindows(reply)
+						if latencyprobe.Running() {
+							if reply, consumed := latencyprobe.Receive(ip); consumed {
+								if reply != nil {
+									frame, e := peer.FromWindows(reply)
+									if e != nil {
+										return e
+									}
+									if e = send([][]byte{frame}); e != nil {
+										return e
+									}
+								}
+								continue
+							}
+						}
+						if ip[9] == 17 {
+							if nonce, mac, ok := ncm.DiagnosticRequest(frame); ok && mac == peer.MAC {
+								// Same-nonce retransmissions are immutable; a new nonce gets fresh logs.
+								if nonce != diagnosticNonce {
+									if time.Since(snapshotAt) < time.Second {
+										continue
+									}
+									snapshot, err = diagnostics(dir, nonce, combinedStats(), topology, ingressReport())
+									if err != nil {
+										return err
+									}
+									diagnosticNonce = nonce
+									snapshotAt = time.Now()
+								}
+								frames, e := ncm.DiagnosticFrames(snapshot, nonce, mac)
 								if e != nil {
 									return e
 								}
-								if e = send([][]byte{frame}); e != nil {
-									return e
+								for _, f := range frames {
+									if err = send([][]byte{f}); err != nil {
+										return err
+									}
 								}
+								l.Printf("DIAGNOSTICS_SENT nonce=%s chunks=%d bytes=%d", nonce, len(frames), len(snapshot))
+								continue
 							}
-							continue
-						}
-						if nonce, mac, ok := ncm.DiagnosticRequest(frame); ok && mac == peer.MAC {
-							// Same-nonce retransmissions are immutable; a new nonce gets fresh logs.
-							if nonce != diagnosticNonce {
-								if time.Since(snapshotAt) < time.Second {
-									continue
-								}
-								snapshot, err = diagnostics(dir, nonce, combinedStats(), topology, ingressReport())
-								if err != nil {
-									return err
-								}
-								diagnosticNonce = nonce
-								snapshotAt = time.Now()
-							}
-							frames, e := ncm.DiagnosticFrames(snapshot, nonce, mac)
-							if e != nil {
-								return e
-							}
-							for _, f := range frames {
-								if err = send([][]byte{f}); err != nil {
-									return err
-								}
-							}
-							l.Printf("DIAGNOSTICS_SENT nonce=%s chunks=%d bytes=%d", nonce, len(frames), len(snapshot))
-							continue
 						}
 						if err = tun.Send(ip); err != nil {
 							if errors.Is(err, windows.ERROR_BUFFER_OVERFLOW) {
@@ -1338,7 +1384,9 @@ func run(dir string, l *log.Logger) (runErr error) {
 							}
 							return fmt.Errorf("WINTUN_SEND_FAILED: Wintun send: %w", err)
 						}
-						latencyprobe.Mark(ip, true, "inject", time.Now())
+						if latencyprobe.Running() {
+							latencyprobe.Mark(ip, true, "inject", time.Now())
+						}
 						stats.ToWindows++
 						stats.ToWindowsBytes += uint64(len(ip))
 						stats.ToWindowsProfile.Observe(ip)

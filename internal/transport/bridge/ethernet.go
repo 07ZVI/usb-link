@@ -108,9 +108,9 @@ func (p *Peer) FromWindows(packet []byte) ([]byte, error) {
 	return p.FromWindowsInto(packet, nil)
 }
 
-// FromWindowsInto keeps the same validation as FromWindows, using caller-owned
-// non-aliasing frame storage whose lifetime ends at the next reuse.
-func (p *Peer) FromWindowsInto(packet, storage []byte) ([]byte, error) {
+// ValidateFromWindows validates an outbound IPv4 packet against peer and
+// internet-sharing policy, returning the trimmed IPv4 slice without copying.
+func (p *Peer) ValidateFromWindows(packet []byte) ([]byte, error) {
 	b, err := IPv4(packet, p.MTU)
 	if err != nil {
 		return nil, err
@@ -124,6 +124,16 @@ func (p *Peer) FromWindowsInto(packet, storage []byte) ([]byte, error) {
 	}
 	if !bytes.Equal(b[12:16], ncm.WindowsIP[:]) && p.OnInternet != nil {
 		p.OnInternet(true)
+	}
+	return b, nil
+}
+
+// FromWindowsInto keeps the same validation as FromWindows, using caller-owned
+// non-aliasing frame storage whose lifetime ends at the next reuse.
+func (p *Peer) FromWindowsInto(packet, storage []byte) ([]byte, error) {
+	b, err := p.ValidateFromWindows(packet)
+	if err != nil {
+		return nil, err
 	}
 	return ncm.FrameInto(storage, p.MAC, ncm.ProbeMAC, 0x800, b), nil
 }

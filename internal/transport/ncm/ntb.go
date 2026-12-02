@@ -4,6 +4,7 @@ package ncm
 import (
 	"encoding/binary"
 	"fmt"
+	"slices"
 )
 
 var le = binary.LittleEndian
@@ -57,15 +58,27 @@ func Decode(b []byte) (Block, error) {
 	}
 	out.Sequence = le.Uint16(b[6:])
 	idx := int(le.Uint16(b[10:]))
-	seen := map[int]bool{}
+	var seenBuf [8]int
+	seen := seenBuf[:0]
 	type span struct{ lo, hi int }
-	spans := []span{{0, 12}}
-	payloads := []span{}
+	var spanBuf [64]span
+	spans := spanBuf[:0]
+	spans = append(spans, span{0, 12})
+	maxHi := 12
+	ordered := true
+	addSpan := func(lo, hi int) {
+		if lo < maxHi {
+			ordered = false
+		} else {
+			maxHi = hi
+		}
+		spans = append(spans, span{lo, hi})
+	}
 	for idx != 0 {
-		if seen[idx] || idx < 12 || idx%4 != 0 || idx+8 > n {
+		if slices.Contains(seen, idx) || idx < 12 || idx%4 != 0 || idx+8 > n {
 			return out, fmt.Errorf("invalid or cyclic NDP index %d", idx)
 		}
-		seen[idx] = true
+		seen = append(seen, idx)
 		sig := string(b[idx : idx+4])
 		if sig != "NCM0" {
 			return out, fmt.Errorf("unsupported NDP signature %q (CRC/NTB32 not enabled)", sig)
@@ -74,8 +87,11 @@ func Decode(b []byte) (Block, error) {
 		if size < 16 || size%4 != 0 || idx+size > n {
 			return out, fmt.Errorf("invalid NDP length %d", size)
 		}
-		spans = append(spans, span{idx, idx + size})
+		addSpan(idx, idx+size)
 		out.NDPs = append(out.NDPs, uint16(idx))
+		if out.Frames == nil && size > 12 {
+			out.Frames = make([][]byte, 0, (size-8)/4)
+		}
 		terminated := false
 		for d := idx + 8; d < idx+size; d += 4 {
 			off, l := int(le.Uint16(b[d:])), int(le.Uint16(b[d+2:]))
@@ -86,7 +102,7 @@ func Decode(b []byte) (Block, error) {
 			if off == 0 || l < 14 || off+l > n {
 				return out, fmt.Errorf("invalid datagram offset=%d length=%d", off, l)
 			}
-			payloads = append(payloads, span{off, off + l})
+			addSpan(off, off+l)
 			out.Frames = append(out.Frames, b[off:off+l])
 		}
 		if !terminated {
@@ -97,11 +113,12 @@ func Decode(b []byte) (Block, error) {
 	if len(seen) == 0 {
 		return out, fmt.Errorf("missing NDP")
 	}
-	all := append(spans, payloads...)
-	for i, a := range all {
-		for _, c := range all[i+1:] {
-			if a.lo < c.hi && c.lo < a.hi {
-				return out, fmt.Errorf("overlapping NTB metadata/datagrams")
+	if !ordered {
+		for i, a := range spans {
+			for _, c := range spans[i+1:] {
+				if a.lo < c.hi && c.lo < a.hi {
+					return out, fmt.Errorf("overlapping NTB metadata/datagrams")
+				}
 			}
 		}
 	}
@@ -115,7 +132,37 @@ func Encode(frames [][]byte, sequence uint16, p Parameters) ([]byte, error) {
 // EncodeInto reuses caller-owned storage. The caller must finish consuming the
 // returned bytes before reusing dst; it never aliases the source frame slices.
 func EncodeInto(dst []byte, frames [][]byte, sequence uint16, p Parameters) ([]byte, error) {
-	if len(frames) == 0 || (p.OutDatagrams != 0 && len(frames) > int(p.OutDatagrams)) {
+	return encodeNTB(dst, len(frames), func(i int) (int, error) {
+		n := len(frames[i])
+		if n < 14 || n > 65535 {
+			return 0, fmt.Errorf("invalid Ethernet length")
+		}
+		return n, nil
+	}, func(dst []byte, i int) {
+		copy(dst, frames[i])
+	}, sequence, p)
+}
+
+// EncodeIPv4Into encodes raw IPv4 packets directly into an NTB with Ethernet
+// headers written inline, avoiding an intermediate Ethernet-frame copy.
+func EncodeIPv4Into(dst []byte, dstMAC, srcMAC [6]byte, packets [][]byte, sequence uint16, p Parameters) ([]byte, error) {
+	return encodeNTB(dst, len(packets), func(i int) (int, error) {
+		n := len(packets[i])
+		if n < 20 || 14+n > 65535 {
+			return 0, fmt.Errorf("invalid Ethernet length")
+		}
+		return 14 + n, nil
+	}, func(dst []byte, i int) {
+		copy(dst[0:6], dstMAC[:])
+		copy(dst[6:12], srcMAC[:])
+		dst[12] = 0x08
+		dst[13] = 0x00
+		copy(dst[14:], packets[i])
+	}, sequence, p)
+}
+
+func encodeNTB(dst []byte, count int, frameLen func(int) (int, error), writeFrame func([]byte, int), sequence uint16, p Parameters) ([]byte, error) {
+	if count == 0 || (p.OutDatagrams != 0 && count > int(p.OutDatagrams)) {
 		return nil, fmt.Errorf("invalid datagram count")
 	}
 	alignment, divisor, remainder := int(p.OutAlignment), int(p.OutDivisor), int(p.OutRemainder)
@@ -123,20 +170,24 @@ func EncodeInto(dst []byte, frames [][]byte, sequence uint16, p Parameters) ([]b
 		return nil, fmt.Errorf("invalid output alignment")
 	}
 	ndp := (12 + alignment - 1) / alignment * alignment
-	cursor := ndp + 8 + 4*(len(frames)+1)
-	var small [32]int
-	offsets := small[:min(len(frames), len(small))]
-	if len(frames) > len(small) {
-		offsets = make([]int, len(frames))
+	cursor := ndp + 8 + 4*(count+1)
+	var smallOff, smallLen [32]int
+	offsets := smallOff[:min(count, len(smallOff))]
+	lengths := smallLen[:min(count, len(smallLen))]
+	if count > len(smallOff) {
+		offsets = make([]int, count)
+		lengths = make([]int, count)
 	}
-	for i, f := range frames {
-		if len(f) < 14 || len(f) > 65535 {
-			return nil, fmt.Errorf("invalid Ethernet length")
+	for i := 0; i < count; i++ {
+		n, err := frameLen(i)
+		if err != nil {
+			return nil, err
 		}
 		// NCM payload begins after the 14-byte Ethernet header.
 		cursor += (remainder - (cursor+14)%divisor + divisor) % divisor
 		offsets[i] = cursor
-		cursor += len(f)
+		lengths[i] = n
+		cursor += n
 	}
 	limit := min(uint32(MaxNTB), p.OutMax)
 	if cursor > int(limit) {
@@ -147,19 +198,25 @@ func EncodeInto(dst []byte, frames [][]byte, sequence uint16, p Parameters) ([]b
 		b = make([]byte, cursor)
 	} else {
 		b = b[:cursor]
-		clear(b)
 	}
+	clear(b[:offsets[0]])
 	copy(b, "NCMH")
 	le.PutUint16(b[4:], 12)
 	le.PutUint16(b[6:], sequence)
 	le.PutUint16(b[8:], uint16(cursor))
 	le.PutUint16(b[10:], uint16(ndp))
 	copy(b[ndp:], "NCM0")
-	le.PutUint16(b[ndp+4:], uint16(8+4*(len(frames)+1)))
-	for i, f := range frames {
-		le.PutUint16(b[ndp+8+4*i:], uint16(offsets[i]))
-		le.PutUint16(b[ndp+10+4*i:], uint16(len(f)))
-		copy(b[offsets[i]:], f)
+	le.PutUint16(b[ndp+4:], uint16(8+4*(count+1)))
+	for i := 0; i < count; i++ {
+		n := lengths[i]
+		off := offsets[i]
+		le.PutUint16(b[ndp+8+4*i:], uint16(off))
+		le.PutUint16(b[ndp+10+4*i:], uint16(n))
+		writeFrame(b[off:off+n], i)
+		end := off + n
+		if i+1 < count && offsets[i+1] > end {
+			clear(b[end:offsets[i+1]])
+		}
 	}
 	return b, nil
 }

@@ -28,6 +28,7 @@ type Transmitter struct {
 	Peer      func() Peer
 	Batch     int
 	Write     func([][]byte) error
+	WriteIP   func(Peer, [][]byte) error
 	Poll      func() error
 	Pending   func() bool
 	Changed   func(TXCounters)
@@ -53,11 +54,16 @@ func (t Transmitter) Run(ctx context.Context) error {
 		}
 	}
 	defer publish()
-	var frameSlots, packetSlots, frameHeaders [][]byte
+	var frameSlots, packetSlots, frameHeaders, ipSlots [][]byte
+	if t.ReuseFrames || t.ReuseFramesNow != nil || t.WriteIP != nil {
+		packetSlots = make([][]byte, 0, t.Batch)
+	}
 	if t.ReuseFrames || t.ReuseFramesNow != nil {
 		frameSlots = make([][]byte, t.Batch)
-		packetSlots = make([][]byte, 0, t.Batch)
 		frameHeaders = make([][]byte, 0, t.Batch)
+	}
+	if t.WriteIP != nil {
+		ipSlots = make([][]byte, 0, t.Batch)
 	}
 	wasReuse := false
 	sendPackets := func(packets [][]byte) error {
@@ -68,6 +74,41 @@ func (t Transmitter) Run(ctx context.Context) error {
 				}
 			}()
 		}
+		p := t.Peer()
+		if t.WriteIP != nil {
+			ips := ipSlots[:0]
+			for _, packet := range packets {
+				ip, e := p.ValidateFromWindows(packet)
+				if e != nil {
+					stats.Filtered++
+					if len(packet) > p.MTU {
+						if trimmed, err := IPv4(packet, 65535); err == nil && len(trimmed) > p.MTU && bytes.Equal(trimmed[12:16], ncm.WindowsIP[:]) && bytes.Equal(trimmed[16:20], ncm.MacIP[:]) {
+							stats.MTUExceeded++
+							stats.MTUExceededBytes += uint64(len(trimmed))
+							stats.MaxRejectedIPLength = max(stats.MaxRejectedIPLength, uint32(len(trimmed)))
+						}
+					}
+					continue
+				}
+				ips = append(ips, ip)
+				stats.Packets++
+				stats.Bytes += uint64(len(packet))
+				stats.Profile.Observe(packet)
+				if len(ips) == t.Batch {
+					if e := t.WriteIP(p, ips); e != nil {
+						clear(ips)
+						return e
+					}
+					ips = ips[:0]
+				}
+			}
+			if len(ips) > 0 {
+				e := t.WriteIP(p, ips)
+				clear(ips)
+				return e
+			}
+			return nil
+		}
 		reuse := t.ReuseFrames
 		if t.ReuseFramesNow != nil {
 			reuse = t.ReuseFramesNow()
@@ -77,7 +118,6 @@ func (t Transmitter) Run(ctx context.Context) error {
 			clear(frameHeaders[:cap(frameHeaders)])
 		}
 		wasReuse = reuse
-		p := t.Peer()
 		var frames [][]byte
 		if reuse {
 			frames = frameHeaders[:0]

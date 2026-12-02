@@ -29,18 +29,27 @@ func NewBatchSizes(p Parameters, requested int, maxFrame int) (BatchSizes, error
 	return b, nil
 }
 func (b BatchSizes) Limit(frames [][]byte) (int, error) {
-	if len(frames) == 0 {
+	return b.limit(len(frames), func(i int) int { return len(frames[i]) }, 14)
+}
+
+func (b BatchSizes) LimitIPv4(packets [][]byte) (int, error) {
+	return b.limit(len(packets), func(i int) int { return 14 + len(packets[i]) }, 34)
+}
+
+func (b BatchSizes) limit(total int, frameLen func(int) int, minLen int) (int, error) {
+	if total == 0 {
 		return 0, fmt.Errorf("empty batch")
 	}
-	for _, f := range frames {
-		if len(f) < 14 || len(f) > b.FrameLimit {
-			return 0, fmt.Errorf("frame exceeds verified transport capacity: %d", len(f))
-		}
-	}
 	p := b.parameters
-	maximum := min(len(frames), b.requested)
+	maximum := min(total, b.requested)
 	if p.OutDatagrams != 0 {
 		maximum = min(maximum, int(p.OutDatagrams))
+	}
+	for i := 0; i < total; i++ {
+		n := frameLen(i)
+		if n < minLen || n > b.FrameLimit {
+			return 0, fmt.Errorf("frame exceeds verified transport capacity: %d", n)
+		}
 	}
 	limit := int(min(uint32(MaxNTB), p.OutMax))
 	alignment, divisor, remainder := int(p.OutAlignment), int(p.OutDivisor), int(p.OutRemainder)
@@ -48,9 +57,9 @@ func (b BatchSizes) Limit(frames [][]byte) (int, error) {
 	fitting := 0
 	for count := 1; count <= maximum; count++ {
 		cursor := ndp + 8 + 4*(count+1)
-		for _, f := range frames[:count] {
+		for i := 0; i < count; i++ {
 			cursor += (remainder - (cursor+14)%divisor + divisor) % divisor
-			cursor += len(f)
+			cursor += frameLen(i)
 		}
 		if cursor > limit {
 			break
