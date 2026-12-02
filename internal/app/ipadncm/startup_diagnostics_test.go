@@ -7,7 +7,18 @@ import (
 )
 
 func TestCommittedSingleRunningControlRequiresCompleteProof(t *testing.T) {
-	base := configuredStartupEvidence{true, true, true, true, true, true, true, true, 1, true}
+	base := configuredStartupEvidence{
+		ReceiptValid:        true,
+		RegistryOwned:       true,
+		SameUSBRoot:         true,
+		RootHealthy:         true,
+		NodesReadable:       true,
+		NoRestart:           true,
+		ControlTopology:     true,
+		AllControlsSameRoot: true,
+		StartedControls:     1,
+		MappingVerified:     true,
+	}
 	if !base.ready() {
 		t.Fatal("fully proven single running control rejected")
 	}

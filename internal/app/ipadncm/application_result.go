@@ -111,8 +111,11 @@ func (s *applicationState) update(f func(*ApplicationResult)) {
 	observed := s.r
 	s.Unlock()
 	observeStartupReadiness(observed)
+	observeConnectionStateLog(observed)
 	autoSelectSession(s)
 }
+
+var observeConnectionStateLog = func(ApplicationResult) {}
 func (s *applicationState) snapshot() ApplicationResult {
 	if s.selected != nil {
 		if target := s.selected(); target != nil && target != s {

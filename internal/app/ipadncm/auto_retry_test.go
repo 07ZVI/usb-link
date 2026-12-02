@@ -43,6 +43,21 @@ func TestAutomaticRetryRecoversTransientSameAttachmentButIsBounded(t *testing.T)
 	if b.delay("", false) != 0 || b.delay("APPLE_USB_DEVICE_NOT_READY", true) != 0 {
 		t.Fatal("unbounded restart loop")
 	}
+	for _, reason := range []string{
+		"PRODUCT_STARTUP_TOPOLOGY_UNPROVEN: CONFIGURED_NCM_MAPPING_NOT_UNIQUE_OR_UNREADABLE",
+		"PRODUCT_STARTUP_TOPOLOGY_UNPROVEN: CONFIGURED_NCM_MAPPING_NOT_UNIQUE_OPERATIONAL",
+	} {
+		var retry autoRetryBudget
+		for _, want := range []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second} {
+			if got := retry.delay(reason, false); got != want {
+				t.Fatalf("%s: got %v, want %v", reason, got, want)
+			}
+			retry.used++
+		}
+		if retry.delay(reason, false) != 0 {
+			t.Fatalf("%s exceeded retry cap", reason)
+		}
+	}
 }
 func TestAutomaticRetryNeverOverridesRefusalOrRecoveryFailure(t *testing.T) {
 	var b autoRetryBudget

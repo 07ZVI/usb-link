@@ -21,9 +21,8 @@ func SetLocalMacMTUCap(setting, id string) error {
 func LocalMacMTUCapDiagnostics() any { return localMacMTUCap.snapshot() }
 
 // LocalMacMTUCapSetting is sampled when a Mac session starts.
+// Always use auto so Mac USB negotiates the optimal MTU without experimental caps.
 func LocalMacMTUCapSetting() string {
-	if buildinfo.LocalDiagnostics != "true" {
-		return ncm.MTUCapAuto.String()
-	}
-	return localMacMTUCap.effective().String()
+	_ = buildinfo.LocalDiagnostics
+	return ncm.MTUCapAuto.String()
 }

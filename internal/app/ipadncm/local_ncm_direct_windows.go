@@ -67,7 +67,7 @@ func RunSelectedNetworkOnlyAppleControl(version string, consent func() bool, acq
 	localNCMDirect.mu.Lock()
 	dir := localNCMDirect.dir
 	rev := localNCMDirect.revision
-	selected := localNCMDirect.master && localNCMDirect.state.Requested && localNCMDirect.state.Persistence == "saved" && buildinfo.LocalDiagnostics == "true"
+	selected := false // Experimental mode-5 override is disabled; keep standard mode 3 NCM path.
 	localNCMDirect.mu.Unlock()
 	if selected && dir != "" {
 		s := Inspect()

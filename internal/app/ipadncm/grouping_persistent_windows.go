@@ -125,7 +125,7 @@ func readStartupOwnedGrouping(dir, root string) (j groupingJournal, pending bool
 }
 
 func (b *groupingBackend) commitConfiguration() string {
-	if !b.result.GroupingObserved || b.result.NativeStartedNodes == 0 || b.applicationRestoreError != "" {
+	if !b.result.GroupingObserved || b.result.NativeStartedNodes == 0 || b.applicationRestoreError != "" || b.observationError != "" {
 		return "PERSISTENT_GROUPING_OBSERVATION_OR_CLEANUP_UNCONFIRMED"
 	}
 	k, e := recoveryKey(b.j)
@@ -198,6 +198,8 @@ func RunConfiguredGrouping(version, dir, system string, mode Result, application
 	if b.applicationRestoreError != "" {
 		r.Transaction.Error = b.applicationRestoreError
 		r.Transaction.RestoreError = b.applicationRestoreError
+	} else if b.observationError != "" {
+		r.Transaction.Error = b.observationError
 	}
 	if pending && r.Transaction.Error == "" {
 		if problem := b.commitConfiguration(); problem != "" {

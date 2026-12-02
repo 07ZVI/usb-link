@@ -209,6 +209,8 @@ func RunExistingGrouping(version, dir, system string, mode Result, consent func(
 	recordGroupingReuse(attempt, true, "EXISTING_LAYOUT_SESSION_RETURNED")
 	if b.applicationRestoreError != "" {
 		r.Transaction.Error, r.Transaction.RestoreError = b.applicationRestoreError, b.applicationRestoreError
+	} else if b.observationError != "" {
+		r.Transaction.Error = b.observationError
 	}
 	return
 }

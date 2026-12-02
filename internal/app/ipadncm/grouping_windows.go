@@ -367,6 +367,7 @@ type groupingBackend struct {
 	activate                func(Result) (Result, string)
 	applicationConsent      func() bool
 	applicationRestoreError string
+	observationError        string
 	eventStartup            bool
 	existingTarget          *existingNetworkTarget
 	directTarget            localDirectNetworkTarget
@@ -656,7 +657,7 @@ func (b *groupingBackend) Observe() string {
 		if SimplifiedIPadNetworkConfigured() {
 			proof, reason := configuredStartupProof(connectionContext(), b.dir, b.mode, s, startupReadinessFromSnapshot(s))
 			if !proof.ready() {
-				b.applicationRestoreError = "PRODUCT_STARTUP_TOPOLOGY_UNPROVEN: " + reason
+				b.observationError = "PRODUCT_STARTUP_TOPOLOGY_UNPROVEN: " + reason
 				return "PRODUCT_STARTUP_TOPOLOGY_UNPROVEN"
 			}
 		}

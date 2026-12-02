@@ -135,6 +135,9 @@ func applicationView(r ApplicationResult, stopping bool) (title, ip, detail stri
 	if r.Error != "" {
 		detail = "停止原因：" + r.Error + "\r\n\r\n" + detail
 	}
+	if r.Error == "PRODUCT_STARTUP_TOPOLOGY_UNPROVEN: CONFIGURED_NCM_MAPPING_NOT_UNIQUE_OR_UNREADABLE" || r.Error == "PRODUCT_STARTUP_TOPOLOGY_UNPROVEN: CONFIGURED_NCM_MAPPING_NOT_UNIQUE_OPERATIONAL" {
+		detail = "iPad USB 網卡已建立但尚未進入連線狀態（若 iPad 已鎖屏請解鎖一次，系統會自動重試）。\r\n\r\n" + detail
+	}
 	if r.Error == "APPLE_USB_DEVICE_NOT_READY" {
 		detail = "蘋果通信尚未就緒。程式會對暫時性失敗自動重試；請保持連接並解鎖 iPad。若自動重試已用完，可在設備就緒後按「重試連線」。\r\n\r\n" + detail
 	}

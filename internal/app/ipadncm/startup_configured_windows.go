@@ -96,9 +96,17 @@ func configuredStartupProof(ctx context.Context, dir string, mode Result, s Snap
 		return e, problem
 	}
 	adapters := readNCMAdapters(s)
+	e.AdapterCount = len(adapters)
 	// Refuse unreadable mappings instead of hiding a possible second NIC.
 	observations := make([]startupAdapterObservation, 0, len(adapters))
-	for _, a := range adapters {
+	for i, a := range adapters {
+		if i == 0 {
+			e.AdapterOperStatus = a.OperStatus
+			e.AdapterMediaState = a.MediaConnectState
+		}
+		if a.Error != "" && e.AdapterError == "" {
+			e.AdapterError = a.Error
+		}
 		observations = append(observations, startupAdapterObservation{Matched: a.Matched, StatisticsRead: a.StatisticsRead, Error: a.Error, OperStatus: a.OperStatus, MediaState: a.MediaConnectState})
 	}
 	if !uniqueOperationalStartupMapping(observations) {

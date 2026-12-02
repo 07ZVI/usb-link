@@ -19,8 +19,12 @@ type configuredStartupEvidence struct {
 	NoRestart           bool `json:"no_node_requires_restart"`
 	ControlTopology     bool `json:"exact_two_controls_no_orphan_data"`
 	AllControlsSameRoot bool `json:"controls_belong_to_same_root"`
-	StartedControls     int  `json:"started_controls"`
-	MappingVerified     bool `json:"unique_operational_ncm_mapping_verified"`
+	StartedControls     int    `json:"started_controls"`
+	MappingVerified     bool   `json:"unique_operational_ncm_mapping_verified"`
+	AdapterCount        int    `json:"adapter_count,omitempty"`
+	AdapterOperStatus   uint32 `json:"adapter_oper_status,omitempty"`
+	AdapterMediaState   uint32 `json:"adapter_media_state,omitempty"`
+	AdapterError        string `json:"adapter_error,omitempty"`
 }
 
 func (e configuredStartupEvidence) ready() bool {
