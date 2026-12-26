@@ -84,9 +84,20 @@ public sealed partial class Dashboard
         var name = Label(TaskManagerView.VPNFileName(path), Scale.Title, FontWeight.SemiBold);
         name.TextWrapping = TextWrapping.Wrap;
         var destination = Text(request, "remote") + " · " + Text(request, "protocol").ToUpperInvariant();
+        var body = new List<Control> {
+            Row(10, new ProgramIconView(path), name),
+            Hint(path, "Ink"),
+            Hint("欲連線到 " + destination),
+            signature
+        };
+        if (string.Equals(TaskManagerView.VPNFileName(path), "svchost.exe", StringComparison.OrdinalIgnoreCase))
+            body.Add(Hint("提示：svchost.exe 承載 Windows 系統設定、Windows 更新與網路狀態檢測（NCSI）；封鎖後系統設定將無法聯網。", "Warn"));
+        body.Add(Rule());
+        body.Add(rememberChoice);
+        body.Add(scope);
+        body.Add(buttons);
         dialog = vpnPrompt = AppWindow.Dialog("外網連線請求（經 USB 代理）", 530,
-            Column(12, Row(10, new ProgramIconView(path), name), Hint(path, "Ink"),
-                Hint("欲連線到 " + destination), signature, Rule(), rememberChoice, scope, buttons), topmost: true);
+            Column(12, body.ToArray()), topmost: true);
         dialog.Closed += (_, _) => {
             timer.Stop();
             cancel.Cancel();

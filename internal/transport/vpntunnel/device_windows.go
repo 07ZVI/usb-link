@@ -65,20 +65,28 @@ func noRow(err error) bool {
 	return errors.Is(err, windows.ERROR_NOT_FOUND) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND)
 }
 
-func routeRows(luid uint64, index uint32) [2]windows.MibIpForwardRow2 {
-	var rows [2]windows.MibIpForwardRow2
+func routeRows(luid uint64, index uint32) [3]windows.MibIpForwardRow2 {
+	var rows [3]windows.MibIpForwardRow2
 	init := ipHelper.NewProc("InitializeIpForwardEntry")
 	hasInit := init.Find() == nil
+	prefixes := [3]struct {
+		addr byte
+		bits uint8
+	}{
+		{0, 1},
+		{128, 1},
+		{0, 0},
+	}
 	for i := range rows {
 		row := &rows[i]
 		if hasInit {
 			init.Call(uintptr(unsafe.Pointer(row)))
 		}
 		row.InterfaceLuid, row.InterfaceIndex = luid, index
-		row.DestinationPrefix.PrefixLength = 1
+		row.DestinationPrefix.PrefixLength = prefixes[i].bits
 		row.Metric, row.Protocol = 0, windows.MIB_IPPROTO_NETMGMT
 		row.ValidLifetime, row.PreferredLifetime, row.Immortal = ^uint32(0), ^uint32(0), 1
-		*(*windows.RawSockaddrInet4)(unsafe.Pointer(&row.DestinationPrefix.Prefix)) = windows.RawSockaddrInet4{Family: windows.AF_INET, Addr: [4]byte{byte(i * 128)}}
+		*(*windows.RawSockaddrInet4)(unsafe.Pointer(&row.DestinationPrefix.Prefix)) = windows.RawSockaddrInet4{Family: windows.AF_INET, Addr: [4]byte{prefixes[i].addr}}
 		*(*windows.RawSockaddrInet4)(unsafe.Pointer(&row.NextHop)) = windows.RawSockaddrInet4{Family: windows.AF_INET}
 	}
 	return rows

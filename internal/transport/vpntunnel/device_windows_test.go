@@ -51,3 +51,31 @@ func TestRecoverVPNAdapterUsesCurrentIndex(t *testing.T) {
 		})
 	}
 }
+
+func TestRouteRowsIncludeDefaultAndSplitRoutes(t *testing.T) {
+	const luid = 14918723555033088
+	const index = uint32(31)
+	rows := routeRows(luid, index)
+	want := [3]struct {
+		addr [4]byte
+		bits uint8
+	}{
+		{[4]byte{0, 0, 0, 0}, 1},
+		{[4]byte{128, 0, 0, 0}, 1},
+		{[4]byte{0, 0, 0, 0}, 0},
+	}
+	for i, row := range rows {
+		if row.InterfaceLuid != luid || row.InterfaceIndex != index {
+			t.Fatalf("row %d interface = (%d, %d), want (%d, %d)", i, row.InterfaceLuid, row.InterfaceIndex, luid, index)
+		}
+		if row.DestinationPrefix.PrefixLength != want[i].bits || sockaddrIP(&row.DestinationPrefix.Prefix).As4() != want[i].addr {
+			t.Fatalf("row %d prefix = %v/%d, want %v/%d", i, sockaddrIP(&row.DestinationPrefix.Prefix), row.DestinationPrefix.PrefixLength, want[i].addr, want[i].bits)
+		}
+		if sockaddrIP(&row.NextHop).As4() != ([4]byte{}) {
+			t.Fatalf("row %d next hop = %v, want 0.0.0.0", i, sockaddrIP(&row.NextHop))
+		}
+		if row.Metric != 0 || row.Protocol != windows.MIB_IPPROTO_NETMGMT || row.Immortal != 1 {
+			t.Fatalf("row %d attrs = (metric=%d, proto=%d, immortal=%d)", i, row.Metric, row.Protocol, row.Immortal)
+		}
+	}
+}
