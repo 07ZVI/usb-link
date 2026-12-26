@@ -39,8 +39,8 @@ Verified private installations and caches are reused. Failed verification requir
 
 | Tool | Project requirement | Official download | Check |
 | --- | --- | --- | --- |
-| Go | 1.26.0, see `go.mod` | [Go](https://go.dev/dl/#go1.26.0) | `go version` |
-| .NET SDK | 10.0.100; `global.json` allows patches within its feature band | [.NET 10](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) | `dotnet --list-sdks` |
+| Go | 1.27.3, see `go.mod` | [Go](https://go.dev/dl/#go1.27.3) | `go version` |
+| .NET SDK | 10.0.100; `global.json` uses `latestFeature` roll-forward | [.NET 10](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) | `dotnet --list-sdks` |
 | Python | 3.9 or newer | [Python](https://www.python.org/downloads/) | `python3 --version` or `python --version` on Windows |
 | Git | Source checkout, source packaging and synchronization | [Git](https://git-scm.com/downloads/) | `git --version` |
 

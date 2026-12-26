@@ -1,6 +1,13 @@
 # Validation record
 
-## Current status (0.10.53)
+## Current status (0.10.142)
+
+- Hardware acceptance remains pending for Windows, Mac and iPad. The hardware acceptance checklist below is still the to-do list; no item in it is claimed as passed.
+- Hosted CI on commit `8adf5d7`: `macos-latest` passed (`check` and `package --profile release`); `windows-latest` failed only on `TestStableVolumePathRoundTrip` because `t.TempDir()` returned an 8.3 short path (`RUNNER~1`) while `GetFinalPathNameByHandle` returned the long path (`runneradmin`). That test now normalizes `dir` with `windows.GetLongPathName`.
+- Hosted runners have UAC disabled, so the non-elevated SMB share-user impersonation path is not exercised there.
+- The rest of this file contains historical candidate records (`0.10.53` and `0.9.x`). Their results describe those candidates only and are not a statement about `0.10.142`.
+
+## Historical record: 0.10.53
 
 - Hardware acceptance remains pending for Windows, Mac and iPad. The hardware acceptance checklist below is still the to-do list; no item in it is claimed as passed.
 - Hosted Windows CI failed on `go test` as of commit `0ebf3d2`; it passes again (check and release package, macOS and Windows) from `1e0af22`. Hosted runners have UAC disabled, so the non-elevated SMB share-user impersonation path is not exercised there.

@@ -6,7 +6,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
+
+func longPath(t *testing.T, path string) string {
+	t.Helper()
+	src, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]uint16, 32768)
+	n, err := windows.GetLongPathName(src, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || n >= uint32(len(buf)) {
+		t.Fatalf("GetLongPathName(%q): n=%d err=%v", path, n, err)
+	}
+	return windows.UTF16ToString(buf[:n])
+}
 
 func TestStableVolumePathRoundTrip(t *testing.T) {
 	dir := t.TempDir()
@@ -31,7 +47,8 @@ func TestStableVolumePathRoundTrip(t *testing.T) {
 	if !got.Available || got.Name != f.Name || got.Identity != f.Identity {
 		t.Fatalf("lost original folder: %+v", got)
 	}
-	if !strings.EqualFold(filepath.Clean(DisplayVolumePath(path)), filepath.Clean(dir)) {
+	// GetFinalPathNameByHandle expands 8.3 short names (e.g. RUNNER~1 on CI runners).
+	if !strings.EqualFold(filepath.Clean(DisplayVolumePath(path)), filepath.Clean(longPath(t, dir))) {
 		t.Fatal(DisplayVolumePath(path), dir)
 	}
 	if _, err = c.Add("", dir); err == nil {

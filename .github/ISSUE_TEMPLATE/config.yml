@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security report / 安全漏洞说明
+    url: https://github.com/07ZVI/usb-link/blob/main/SECURITY.md
+    about: Please review SECURITY.md before sharing any sensitive reproduction details.

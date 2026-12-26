@@ -41,8 +41,8 @@
 
 | 工具 | 项目要求 | 官方下载 | 检查命令 |
 | --- | --- | --- | --- |
-| Go | 1.26.0，见 `go.mod` | [Go](https://go.dev/dl/#go1.26.0) | `go version` |
-| .NET SDK | 10.0.100，`global.json` 允许同功能带的补丁版本 | [.NET 10](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) | `dotnet --list-sdks` |
+| Go | 1.27.3，见 `go.mod` | [Go](https://go.dev/dl/#go1.27.3) | `go version` |
+| .NET SDK | 10.0.100，`global.json` 配置 `latestFeature` | [.NET 10](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) | `dotnet --list-sdks` |
 | Python | 3.9 或更新 | [Python](https://www.python.org/downloads/) | `python3 --version`（Windows 可用 `python --version`） |
 | Git | 获取源码、源码打包和同步 | [Git](https://git-scm.com/downloads/) | `git --version` |
 
